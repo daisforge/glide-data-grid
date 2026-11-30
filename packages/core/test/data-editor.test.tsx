@@ -14,7 +14,7 @@ import {
     AllCellRenderers,
     type ProvideEditorCallback,
 } from "../src/index.js";
-import type { CustomCell } from "../src/internal/data-grid/data-grid-types.js";
+import type { CustomCell, GridSelection } from "../src/internal/data-grid/data-grid-types.js";
 import type { DataEditorRef } from "../src/data-editor/data-editor.js";
 import { assert } from "../src/common/support.js";
 import { vi, type Mock, expect, describe, test, beforeEach, afterEach } from "vitest";
@@ -3758,6 +3758,86 @@ describe("data-editor", () => {
                 },
             })
         );
+    });
+
+    test("Delete обрабатывает выбранные строки и столбец один раз", async () => {
+        const spy = vi.fn();
+        const selectedRows = [1, 3, 5];
+        const selectedColumn = 1;
+        const rowCount = 6;
+        const columnCount = basicProps.columns.length;
+
+        vi.useFakeTimers();
+        render(
+            <DataEditor
+                {...basicProps}
+                rows={rowCount}
+                getCellContent={() => ({ kind: GridCellKind.Text, allowOverlay: true, data: "", displayData: "" })}
+                onCellEdited={spy}
+                onDelete={() => ({
+                    columns: CompactSelection.fromSingleSelection(selectedColumn),
+                    rows: CompactSelection.fromArray(selectedRows),
+                    current: undefined,
+                })}
+            />,
+            {
+                wrapper: Context,
+            }
+        );
+        prep();
+
+        const canvas = screen.getByTestId("data-grid-canvas");
+        fireEvent.keyDown(canvas, { key: "Delete" });
+
+        const editedCells = spy.mock.calls.map(([location]) => location as [number, number]);
+        const expectedCells = [
+            ...selectedRows.flatMap(row => Array.from({ length: columnCount }, (_, col) => [col, row] as [number, number])),
+            ...Array.from({ length: rowCount }, (_, row) => row)
+                .filter(row => !selectedRows.includes(row))
+                .map(row => [selectedColumn, row] as [number, number]),
+        ];
+
+        expect(editedCells).toHaveLength(expectedCells.length);
+        expect(editedCells.sort(([colA, rowA], [colB, rowB]) => rowA - rowB || colA - colB)).toEqual(
+            expectedCells.sort(([colA, rowA], [colB, rowB]) => rowA - rowB || colA - colB)
+        );
+    });
+
+    test("Delete обрабатывает разрозненные ячейки один раз", async () => {
+        const spy = vi.fn();
+        const scatteredSelection: GridSelection = {
+            columns: CompactSelection.empty(),
+            rows: CompactSelection.empty(),
+            current: {
+                cell: [1, 1],
+                range: { x: 1, y: 1, width: 1, height: 1 },
+                rangeStack: [
+                    { x: 3, y: 1, width: 1, height: 1 },
+                    { x: 5, y: 4, width: 1, height: 1 },
+                    { x: 1, y: 1, width: 1, height: 1 },
+                ],
+            },
+        };
+
+        vi.useFakeTimers();
+        render(
+            <DataEditor
+                {...basicProps}
+                rows={6}
+                getCellContent={() => ({ kind: GridCellKind.Text, allowOverlay: true, data: "", displayData: "" })}
+                onCellEdited={spy}
+                onDelete={() => scatteredSelection}
+            />,
+            {
+                wrapper: Context,
+            }
+        );
+        prep();
+
+        const canvas = screen.getByTestId("data-grid-canvas");
+        fireEvent.keyDown(canvas, { key: "Delete" });
+
+        expect(spy.mock.calls.map(([location]) => location)).toEqual([[1, 1], [3, 1], [5, 4]]);
     });
 
     test("Click out of bounds", async () => {

@@ -3601,7 +3601,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     }, []);
 
     const deleteRange = React.useCallback(
-        (r: Rectangle, previousRanges?: readonly Rectangle[], previouslyDeletedRows?: CompactSelection) => {
+        (r: Rectangle, previousRanges?: readonly Rectangle[], deletedRows?: ReadonlySet<number>) => {
             focus();
             const editList: EditListItem[] = [];
             const overlappingRanges =
@@ -3624,7 +3624,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                                     y >= previous.y &&
                                     y < previous.y + previous.height
                             )) ||
-                        previouslyDeletedRows?.hasIndex(y) === true
+                        deletedRows?.has(y) === true
                     ) {
                         continue;
                     }
@@ -3719,12 +3719,16 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                     // 2) secondary ranges
                     // 3) rows
                     // 4) columns
-                    // Track rectangles instead of allocating a key for every selected cell.
+                    // Храним прямоугольники, не создавая ключ для каждой выделенной ячейки.
                     const previousRanges: Rectangle[] = [];
+                    // hasIndex перебирает интервалы CompactSelection, поэтому строки один раз
+                    // собираются в Set перед удалением столбцов.
+                    const deletedRows = toDelete.rows.length > 0 ? new Set(toDelete.rows) : undefined;
 
                     if (toDelete.current !== undefined) {
-                        deleteRange(toDelete.current.range, previousRanges);
-                        previousRanges.push(toDelete.current.range);
+                        const currentRange = toDelete.current.range;
+                        deleteRange(currentRange, previousRanges);
+                        previousRanges.push(currentRange);
                         for (const r of toDelete.current.rangeStack) {
                             deleteRange(r, previousRanges);
                             previousRanges.push(r);
@@ -3752,7 +3756,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                                 height: rows,
                             },
                             previousRanges,
-                            toDelete.rows.length > 0 ? toDelete.rows : undefined
+                            deletedRows
                         );
                     }
                 }
