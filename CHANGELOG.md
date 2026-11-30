@@ -1,3 +1,10 @@
+## [6.15.1](https://github.com/daisforge/glide-data-grid/compare/v6.15.0...v6.15.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **data-grid:** Сохранять выделение при Shift-клике ([#77](https://github.com/daisforge/glide-data-grid/issues/77)) ([7ba5b2e](https://github.com/daisforge/glide-data-grid/commit/7ba5b2e3b39ab6ea099fa629132f6002d8c6d6cb))
+
 # [6.15.0](https://github.com/daisforge/glide-data-grid/compare/v6.14.0...v6.15.0) (2026-11-26)
 
 
