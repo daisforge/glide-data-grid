@@ -12,7 +12,7 @@ export function useCellsForSelection(
     rows: number
 ) {
     const getCellsForSelectionDirectWhenValid = React.useCallback<CellsForSelectionCallback>(
-        rect => {
+        (rect, signal = abortController.signal) => {
             if (getCellsForSelectionIn === true) {
                 const result: GridCell[][] = [];
 
@@ -33,14 +33,14 @@ export function useCellsForSelection(
 
                 return result;
             }
-            return getCellsForSelectionIn?.(rect, abortController.signal) ?? [];
+            return getCellsForSelectionIn?.(rect, signal) ?? [];
         },
         [abortController.signal, getCellContent, getCellsForSelectionIn, rows]
     );
     const getCellsForSelectionDirect =
         getCellsForSelectionIn !== undefined ? getCellsForSelectionDirectWhenValid : undefined;
     const getCellsForSelectionMangled = React.useCallback<CellsForSelectionCallback>(
-        rect => {
+        (rect, signal = abortController.signal) => {
             if (getCellsForSelectionDirect === undefined) return [];
             const newRect = {
                 ...rect,
@@ -49,7 +49,7 @@ export function useCellsForSelection(
             if (newRect.x < 0) {
                 newRect.x = 0;
                 newRect.width--;
-                const r = getCellsForSelectionDirect(newRect, abortController.signal);
+                const r = getCellsForSelectionDirect(newRect, signal);
 
                 if (typeof r === "function") {
                     return async () =>
@@ -61,7 +61,7 @@ export function useCellsForSelection(
                 }
                 return r.map(row => [{ kind: GridCellKind.Loading, allowOverlay: false }, ...row]);
             }
-            return getCellsForSelectionDirect(newRect, abortController.signal);
+            return getCellsForSelectionDirect(newRect, signal);
         },
         [abortController.signal, getCellsForSelectionDirect, rowMarkerOffset]
     );

@@ -43,30 +43,18 @@ export function measureColumn(
     getCellRenderer: GetCellRendererCallback
 ): SizedGridColumn {
     let max = 0;
-    const sizes: number[] =
-        selectedData === undefined
-            ? []
-            : selectedData.map(row => {
-                  const r = measureCell(ctx, row[colIndex], theme, getCellRenderer);
-                  max = Math.max(max, r);
-                  return r;
-              });
-
-    if (sizes.length > 5 && removeOutliers) {
-        max = 0;
-        // Filter out outliers
-        let sum = 0;
+    // Для обычного автоподбора достаточно максимума. Массив нужен только
+    // при фильтрации выбросов.
+    const data = selectedData ?? [];
+    if (removeOutliers && data.length > 5) {
+        const sizes = data.map(row => measureCell(ctx, row[colIndex], theme, getCellRenderer));
+        const average = sizes.reduce((sum, size) => sum + size, 0) / sizes.length;
         for (const size of sizes) {
-            sum += size;
+            if (size < average * 2) max = Math.max(max, size);
         }
-        const average = sum / sizes.length;
-        // Set sizes that are considered outliers to zero
-        for (let i = 0; i < sizes.length; i++) {
-            if (sizes[i] >= average * 2) {
-                sizes[i] = 0;
-            } else {
-                max = Math.max(max, sizes[i]);
-            }
+    } else {
+        for (const row of data) {
+            max = Math.max(max, measureCell(ctx, row[colIndex], theme, getCellRenderer));
         }
     }
     const currentFont = ctx.font;
@@ -82,6 +70,65 @@ export function measureColumn(
         ...c,
         width: final,
     };
+}
+
+/** Размер порции ограничивает объём временных ячеек при измерении всей колонки. */
+export const AUTO_SIZE_BATCH_ROWS = 128;
+/** Небольшие колонки выгоднее измерять сразу. */
+export const AUTO_SIZE_BATCH_THRESHOLD = 1024;
+
+/**
+ * Измеряет всю колонку с ограниченной памятью, уступая поток браузеру между
+ * порциями. Достижение верхней границы делает дальнейшее измерение излишним.
+ */
+export async function measureColumnInBatches(
+    ctx: CanvasRenderingContext2D,
+    theme: FullTheme,
+    column: GridColumn,
+    rows: number,
+    minColumnWidth: number,
+    maxColumnWidth: number,
+    getCellRenderer: GetCellRendererCallback,
+    getCells: (start: number, count: number, signal: AbortSignal) => CellArray | (() => Promise<CellArray>),
+    signal: AbortSignal
+): Promise<SizedGridColumn | undefined> {
+    let measured = measureColumn(ctx, theme, column, 0, [], minColumnWidth, maxColumnWidth, false, getCellRenderer);
+    const maxWidth = Math.max(
+        Math.ceil(column.minWidth ?? minColumnWidth),
+        Math.floor(Math.min(column.maxAutoWidth ?? maxColumnWidth, column.maxWidth ?? Number.POSITIVE_INFINITY))
+    );
+
+    let sliceStarted = performance.now();
+    let batchesInSlice = 0;
+    for (let start = 0; start < rows && measured.width < maxWidth; start += AUTO_SIZE_BATCH_ROWS) {
+        if (signal.aborted) return undefined;
+        const cellsOrThunk = getCells(start, Math.min(AUTO_SIZE_BATCH_ROWS, rows - start), signal);
+        const cells = typeof cellsOrThunk === "function" ? await cellsOrThunk() : cellsOrThunk;
+        if (signal.aborted) return undefined;
+        const batch = measureColumn(
+            ctx,
+            theme,
+            column,
+            0,
+            cells,
+            minColumnWidth,
+            maxColumnWidth,
+            false,
+            getCellRenderer
+        );
+        if (batch.width > measured.width) measured = batch;
+        batchesInSlice++;
+        if (
+            start + AUTO_SIZE_BATCH_ROWS < rows &&
+            measured.width < maxWidth &&
+            (performance.now() - sliceStarted >= 8 || batchesInSlice >= 64)
+        ) {
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            sliceStarted = performance.now();
+            batchesInSlice = 0;
+        }
+    }
+    return signal.aborted ? undefined : measured;
 }
 
 /** @category Hooks */
