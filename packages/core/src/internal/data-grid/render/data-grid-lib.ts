@@ -240,6 +240,7 @@ export function useMappedColumns(
                     minWidth: c.minWidth,
                     maxWidth: c.maxWidth,
                     maxAutoWidth: c.maxAutoWidth,
+                    autoSizeHeaderExtraWidth: c.autoSizeHeaderExtraWidth,
                     resizable: c.resizable,
                     growOffset: c.growOffset,
                     rowMarker: c.rowMarker,
