@@ -29,6 +29,7 @@ import {
     walkColumns,
     walkGroups,
     getGroupLevels,
+    findSpannedGroupRegion,
     getSpannedGroupRegions,
     type SpannedGroupRegionCols,
     getTotalGroupHeaderHeight,
@@ -391,7 +392,7 @@ export function drawGroups(
         for (let level = 0; level < levels - 1; level++) {
             walkGroups(effectiveCols, width, translateX, groupHeaderHeight, level, (span, _groupName, x, _y, w) => {
                 // После горизонтальной прокрутки в кадре может остаться только конец группы.
-                if (!logicalRegions.some(r => r.level === level && r.startCol <= span[0] && r.endCol >= span[0])) return;
+                if (findSpannedGroupRegion(logicalRegions, span[0], level)?.level !== level) return;
                 let mergedHeight = 0;
                 for (let k = level; k < levels; k++) mergedHeight += heights[k] ?? heights[0] ?? 0;
                 spannedGroupRegions.push({ level, startCol: span[0], endCol: span[1], x, w, mergedHeight });

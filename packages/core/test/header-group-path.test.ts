@@ -4,7 +4,11 @@ import { drawGroups } from "../src/internal/data-grid/render/data-grid-render.he
 import { CellSet } from "../src/internal/data-grid/cell-set.js";
 import { computeBounds, isGroupEqual, type MappedGridColumn } from "../src/internal/data-grid/render/data-grid-lib.js";
 import { clipHeaderDamage } from "../src/internal/data-grid/render/data-grid-render.js";
-import { getSpannedGroupRegions, walkGroups } from "../src/internal/data-grid/render/data-grid-render.walk.js";
+import {
+    findSpannedGroupRegion,
+    getSpannedGroupRegions,
+    walkGroups,
+} from "../src/internal/data-grid/render/data-grid-render.walk.js";
 
 // После вложения «Продаж» в «Активность» пустой третий уровень под
 // «Затратами» и соседняя пустая часть под «Активностью» имеют разных родителей.
@@ -87,4 +91,23 @@ describe("границы групп на разной глубине", () => {
         expect(covers(100)).toBe(false);
         expect(covers(320)).toBe(true);
     });
+});
+
+it("находит крайний регион среди 10 000 групп без полного прохода на каждый заголовок", () => {
+    let reads = 0;
+    const many = Array.from({ length: 10_000 }, (_, i) => ({
+        level: i % 2,
+        startCol: 2 * i,
+        get endCol() {
+            reads++;
+            return 2 * i;
+        },
+    }));
+    expect(findSpannedGroupRegion(many, 0, 0)).toBe(many[0]);
+    reads = 0;
+    for (let i = 9984; i < 10_000; i++) {
+        expect(findSpannedGroupRegion(many, 2 * i, 1)).toBe(many[i]);
+        expect(findSpannedGroupRegion(many, 2 * i + 1, 1)).toBeUndefined();
+    }
+    expect(reads).toBeLessThan(512);
 });

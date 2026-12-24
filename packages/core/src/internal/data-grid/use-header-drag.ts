@@ -34,6 +34,7 @@ export interface HeaderDrag {
 }
 
 interface Layout {
+    resetPointer?: () => void;
     config?: HeaderDrag;
     frame?: DrawGridArg;
     canvas: HTMLCanvasElement | null;
@@ -286,7 +287,7 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
     mountPreview(canvas, preview);
     const cursor = scroller.style.cursor;
     return {
-        update(current: Layout, x: number, y: number) {
+        update(current: Layout, x: number, y: number, moved: boolean) {
             const rect = canvas.getBoundingClientRect();
             const scale = rect.width / current.width;
             scroller.style.cursor = "grabbing";
@@ -333,6 +334,7 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
             const py = y + ph + 12 > window.innerHeight ? y - ph - 12 : y + 12;
             position(preview, Math.max(0, px), Math.max(0, py), ph);
             line.style.display = "none";
+            if (!moved) return;
             const area = dragArea(rect, current.headerHeight, x, y, scale);
             if (area.kind !== "header") {
                 if (area.kind !== "outside") return;
@@ -415,6 +417,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
     const latest = React.useRef(getLayout);
     const session = React.useRef<
         | {
+              pointerId: number;
               cancel: () => void;
               move: (ev: MouseEvent) => void;
               up: (ev: PointerEvent) => boolean;
@@ -430,7 +433,11 @@ export function useHeaderDrag(getLayout: () => Layout) {
 
     return React.useMemo(
         () => ({
+            foreign(ev: PointerEvent) {
+                return session.current !== undefined && session.current.pointerId !== ev.pointerId;
+            },
             down(ev: PointerEvent, args: GridMouseEventArgs, click: (args: GridMouseEventArgs) => void) {
+                if (session.current && session.current.pointerId !== ev.pointerId) return false;
                 session.current?.cancel();
                 const layout = latest.current();
                 const { config, canvas, scroller } = layout;
@@ -448,6 +455,9 @@ export function useHeaderDrag(getLayout: () => Layout) {
                 if (!range) return false;
                 let x = ev.clientX;
                 let y = ev.clientY;
+                let moved = false;
+                const displaced = (event: MouseEvent) =>
+                    Math.hypot(event.clientX - ev.clientX, event.clientY - ev.clientY) >= 4;
                 let frame = 0;
                 let last = 0;
                 let visual: ReturnType<typeof startVisuals>;
@@ -461,13 +471,18 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     window.cancelAnimationFrame(frame);
                     window.removeEventListener("keydown", keydown, true);
                     window.removeEventListener("blur", cancel);
-                    window.removeEventListener("pointercancel", cancel);
+                    window.removeEventListener("pointercancel", cancelPointer);
+                    window.removeEventListener("lostpointercapture", cancelPointer);
                     window.removeEventListener("scroll", schedule, true);
                     window.removeEventListener("resize", schedule);
                     visual?.dispose();
                     visual = undefined;
                 };
+                function cancelPointer(event: PointerEvent) {
+                    if (event.pointerId === ev.pointerId) cancel();
+                }
                 function cancel() {
+                    layout.resetPointer?.();
                     release();
                     session.current = undefined;
                 }
@@ -482,8 +497,14 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     frame = 0;
                     if (!visual || !canvas || !scroller) return;
                     const current = latest.current();
-                    visual.update(current, x, y);
-                    if (current.config?.autoScroll === false || scroller.scrollWidth <= scroller.clientWidth) return;
+                    try {
+                        visual.update(current, x, y, moved);
+                    } catch (error) {
+                        cancel();
+                        throw error;
+                    }
+                    if (!moved || current.config?.autoScroll === false || scroller.scrollWidth <= scroller.clientWidth)
+                        return;
                     const rect = canvas.getBoundingClientRect();
                     const left = rect.left + (current.pinnedWidth * rect.width) / current.width;
                     if (y < rect.top || y > rect.bottom || x < left || x > rect.right) return;
@@ -500,7 +521,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                 function schedule() {
                     if (visual && !frame) frame = window.requestAnimationFrame(draw);
                 }
-                const start = () => {
+                const begin = () => {
                     if (cancelled || visual) return;
                     window.clearTimeout(timer);
                     const current = latest.current();
@@ -522,13 +543,23 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     current.config.onStart?.();
                     schedule();
                 };
+                const start = () => {
+                    try {
+                        begin();
+                    } catch (error) {
+                        cancel();
+                        throw error;
+                    }
+                };
                 const timer = window.setTimeout(start, config.startDelayMs ?? 200);
                 window.addEventListener("keydown", keydown, true);
                 window.addEventListener("blur", cancel);
-                window.addEventListener("pointercancel", cancel);
+                window.addEventListener("pointercancel", cancelPointer);
+                window.addEventListener("lostpointercapture", cancelPointer);
                 window.addEventListener("scroll", schedule, true);
                 window.addEventListener("resize", schedule);
                 session.current = {
+                    pointerId: ev.pointerId,
                     cancel,
                     refresh() {
                         const current = latest.current();
@@ -547,16 +578,32 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         else schedule();
                     },
                     move(event) {
+                        if ("pointerId" in event && event.pointerId !== ev.pointerId) return;
                         x = event.clientX;
                         y = event.clientY;
-                        if (!visual && Math.hypot(x - ev.clientX, y - ev.clientY) >= 4) start();
+                        moved ||= displaced(event);
+                        if (!visual && moved) start();
                         schedule();
                     },
                     up(event) {
                         if (event.pointerId !== ev.pointerId) return false;
                         const consume = cancelled || visual !== undefined;
-                        const apply = visual?.update(latest.current(), event.clientX, event.clientY);
-                        cancel();
+                        let apply;
+                        try {
+                            // Удержание лишь показывает снимок. Край ручки может совпадать с зоной вставки.
+                            apply = visual?.update(
+                                latest.current(),
+                                event.clientX,
+                                event.clientY,
+                                moved || displaced(event)
+                            );
+                        } finally {
+                            if (consume) cancel();
+                            else {
+                                release();
+                                session.current = undefined;
+                            }
+                        }
                         if (!consume) click(args);
                         apply?.();
                         return consume;

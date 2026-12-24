@@ -198,3 +198,41 @@ test("перенос за вторую ручку расширяет снимо�
     );
     expect(drop).not.toHaveBeenCalled();
 });
+
+test("долгое нажатие у верхнего края без перемещения показывает только превью", () => {
+    const drop = vi.fn();
+    const { start, drag } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => ({ line: { edge: "top", span: "table" }, drop }),
+    }));
+    start();
+    vi.advanceTimersByTime(260);
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    expect(document.querySelector<HTMLElement>(indicatorSelector)?.style.display).toBe("none");
+    drag.up(event(42) as PointerEvent);
+    expect(drop).not.toHaveBeenCalled();
+});
+
+test("отмена чужого касания не завершает перенос мышью", () => {
+    const { start, drag, end, onDrop } = setup();
+    start();
+    drag.move(event(220));
+    window.dispatchEvent(Object.assign(new Event("pointercancel"), { pointerId: 45 }));
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    end();
+    expect(onDrop).toHaveBeenCalledTimes(1);
+});
+
+test("ошибка обработчика цели снимает слои и блокировку", () => {
+    const { start, drag, end, unlock } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => {
+            throw new Error("Ошибка цели");
+        },
+    }));
+    start();
+    drag.move(event(240));
+    expect(end).toThrow("Ошибка цели");
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
+});

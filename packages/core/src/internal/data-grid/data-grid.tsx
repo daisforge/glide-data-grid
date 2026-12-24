@@ -448,7 +448,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         cellYOffset,
         headerHeight,
         fillHandle = false,
-        groupHeaderHeight,
+        groupHeaderHeight: configuredGroupHeight,
         rowHeight,
         rows,
         getCellContent,
@@ -574,6 +574,13 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         [mappedColumns, cellXOffset, translateX, width, freezeColumns]
     );
     const groupHeaderLevels = enableGroups ? getGroupLevels(mappedColumns) : 0;
+    // Рендер, расчёт границ и hit-test должны использовать одну высоту каждого уровня.
+    const groupHeaderHeight = React.useMemo(
+        () => typeof configuredGroupHeight === "number" && groupHeaderLevels > 1
+            ? Array.from({ length: groupHeaderLevels }, () => configuredGroupHeight)
+            : configuredGroupHeight,
+        [configuredGroupHeight, groupHeaderLevels]
+    );
     // Слитые группы (rowspan) — единый расчёт регионов для hit-test и bounds, чтобы они
     // совпадали с рендером. Пусто, если групп нет или ни одна группа не помечена span.
     const spannedGroupRegions = React.useMemo(
@@ -1523,6 +1530,11 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
 
     const headerDrag = useHeaderDrag(() => ({
         config: experimental?.headerDrag,
+        resetPointer: () => {
+            mouseDown.current = false;
+            downPosition.current = undefined;
+            lastUpTime.current = 0;
+        },
         frame: lastArgsRef.current,
         canvas: ref.current,
         header: overlayRef.current,
@@ -1543,6 +1555,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
             const canvas = ref.current;
             const eventTarget = eventTargetRef?.current;
             if (canvas === null || (ev.target !== canvas && ev.target !== eventTarget)) return;
+            if (headerDrag.foreign(ev)) return;
             mouseDown.current = true;
             clearResizeHover();
 
@@ -1605,6 +1618,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
 
     const onPointerUp = React.useCallback(
         (ev: PointerEvent) => {
+            if (headerDrag.foreign(ev)) return;
             if (headerDrag.up(ev)) {
                 mouseDown.current = false;
                 downPosition.current = undefined;
