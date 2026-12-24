@@ -1,0 +1,577 @@
+import * as React from "react";
+import type { GridMouseEventArgs } from "./event-args.js";
+import { dragArea, geometry, type DragArea, type DragLine, type HeaderRegion } from "./header-drag-geometry.js";
+import type { Rectangle } from "./data-grid-types.js";
+
+import { isGroupEqual } from "./render/data-grid-lib.js";
+import { drawHeaderPreview } from "./render/draw-header-preview.js";
+import type { DrawGridArg } from "./render/draw-grid-arg.js";
+
+type Side = "before" | "after";
+export interface HeaderDrag {
+    readonly startDelayMs?: number;
+    readonly autoScroll?: boolean;
+    readonly preview?: "header" | "branch";
+    readonly previewScale?: number;
+    readonly dimming?: number;
+    readonly indicator?: "level" | "branch" | "header";
+    readonly canDrag: (key: string) => boolean;
+    /** Проверяется только при захвате. Для вставки доступен весь заголовок. */
+    readonly isHandle?: (key: string, col: number, row: number, x: number, y: number) => boolean;
+    /** Ключи листьев различают раздельно нарисованные части одной группы. */
+    readonly resolveDrag?: (point: HeaderPoint) => DragPlan | null;
+    readonly canDrop?: (
+        source: string,
+        target: string,
+        side: Side,
+        sourceLeaf?: string,
+        targetLeaf?: string
+    ) => boolean;
+    readonly onPress?: () => () => void;
+    readonly onDrop?: (source: string, target: string, side: Side, sourceLeaf?: string, targetLeaf?: string) => void;
+    readonly onStart?: () => void;
+    readonly onPreviewInvalidate?: (redraw: () => void) => () => void;
+}
+
+interface Layout {
+    config?: HeaderDrag;
+    frame?: DrawGridArg;
+    canvas: HTMLCanvasElement | null;
+    header: HTMLCanvasElement | null;
+    scroller: HTMLDivElement | null;
+    hit: (canvas: HTMLCanvasElement, x: number, y: number) => GridMouseEventArgs;
+    bounds: (canvas: HTMLCanvasElement, col: number, row: number) => Rectangle | undefined;
+    columns: readonly { id?: string; sticky: boolean; group?: string | readonly string[] }[];
+    headerHeight: number;
+    width: number;
+    pinnedWidth: number;
+    background: string;
+    accent: string;
+}
+
+function readHeader(layout: Layout, args: GridMouseEventArgs) {
+    if (args.kind !== "header" && args.kind !== "group-header") return;
+    const [col, row] = args.location;
+    const column = layout.columns[col];
+    if (column === undefined || column.sticky || args.hiddenIndicatorCol !== undefined) return;
+    const key = row === -1 ? column.id : args.group;
+    if (key === undefined || key === "") return;
+    return { key, col, row, bounds: args.bounds };
+}
+
+type Hit = NonNullable<ReturnType<typeof readHeader>>;
+
+// Границы группы в hit-test обрезаны по окну. Настоящие края берём по листьям.
+function span({ columns }: Layout, hit: Hit) {
+    const level = -hit.row - 2;
+    const member = (index: number) => isGroupEqual(columns[index].group, columns[hit.col].group, level);
+    let first = hit.col;
+    let last = hit.col;
+    if (level >= 0) {
+        while (first > 0 && member(first - 1)) first--;
+        while (last + 1 < columns.length && member(last + 1)) last++;
+    }
+    for (let i = first; i <= last; i++) if (columns[i].sticky) return;
+    return { first, last };
+}
+
+type HeaderPoint = {
+    key: string;
+    leafKey: string;
+    row: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    xRatio: number;
+    yRatio: number;
+};
+type DragPlan = {
+    readonly leafKeys: readonly string[];
+    readonly headerOnly?: boolean;
+    readonly preview?: "header" | "branch";
+    readonly previewRow?: number;
+    readonly previewKeys?: readonly string[];
+    readonly dimmed?: readonly (HeaderRegion & { scope: "level" | "branch" | "columns" })[];
+    readonly resolve: (
+        hover: HeaderPoint | undefined,
+        candidate: HeaderPoint | undefined,
+        area?: DragArea
+    ) => {
+        readonly line?: DragLine;
+        readonly outside?: boolean;
+        readonly at?: "hover" | "candidate";
+        readonly side?: Side | "inside";
+        readonly indicator?: HeaderDrag["indicator"];
+        readonly drop: () => void;
+    } | null;
+};
+
+function point(layout: Layout, hit: Hit, x: number, y: number): HeaderPoint {
+    const bounds = hit.bounds;
+    return {
+        key: hit.key,
+        leafKey: layout.columns[hit.col].id ?? hit.key,
+        row: hit.row,
+        ...bounds,
+        xRatio: Math.max(0, Math.min(1, (x - bounds.x) / Math.max(1, bounds.width))),
+        yRatio: Math.max(0, Math.min(1, (y - bounds.y) / Math.max(1, bounds.height))),
+    };
+}
+
+function selectedRanges(indices: ReadonlyMap<string, number>, keys: readonly string[]) {
+    const cols = keys.flatMap(key => indices.get(key) ?? []).sort((a, b) => a - b);
+    const result: { first: number; last: number }[] = [];
+    for (const col of cols) {
+        const previous = result.at(-1);
+        if (previous?.last === col - 1) previous.last = col;
+        else result.push({ first: col, last: col });
+    }
+    return result;
+}
+
+function snapshot(
+    header: HTMLCanvasElement,
+    source: Hit,
+    config: HeaderDrag,
+    layout: Layout,
+    range: { first: number; last: number },
+    selected?: readonly number[]
+) {
+    const rect = header.getBoundingClientRect();
+    const first = layout.bounds(header, range.first, -1);
+    const last = layout.bounds(header, range.last, -1);
+    if (!first || !last || rect.width <= 0 || rect.height <= 0) return;
+    const zoom = rect.width / layout.width;
+    const x = (first.x - rect.left) / zoom;
+    // Границы листа включают 1 px линии сетки. Границы группы уже обрезаны
+    // по viewport, поэтому полную ширину считаем по крайним листьям.
+    const width =
+        selected && layout.frame
+            ? selected.reduce((sum, index) => sum + (layout.frame?.mappedColumns[index].width ?? 0), 0)
+            : (last.x + last.width - first.x) / zoom - 1;
+    const top = (source.bounds.y - rect.top) / zoom;
+    const height = config.preview === "header" ? source.bounds.height / zoom : layout.headerHeight - top;
+    if (width <= 0 || height <= 0) return;
+    const clipped = selected !== undefined || x < layout.pinnedWidth || x + width > layout.width;
+    const scale = Math.min(
+        1,
+        Math.max(0.25, config.previewScale ?? 0.85),
+        480 / width,
+        160 / height,
+        Math.max(1, window.innerWidth - 24) / width,
+        Math.max(1, window.innerHeight - 24) / height
+    );
+    const preview = header.ownerDocument.createElement("canvas");
+    const dx = header.width / layout.width;
+    const dy = header.height / (layout.headerHeight + 1);
+    const w = width * scale;
+    const ph = height * scale;
+    preview.width = Math.max(1, Math.ceil(w * Math.min(dx, 2)));
+    preview.height = Math.max(1, Math.ceil(ph * Math.min(dy, 2)));
+    const ctx = preview.getContext("2d");
+    if (!ctx) return;
+
+    let refresh = 0;
+    let unsubscribe: (() => void) | undefined;
+    if (clipped) {
+        const frame = layout.frame;
+        if (!frame) return;
+        const paint = () => {
+            refresh = 0;
+            drawHeaderPreview(frame, ctx, range.first, range.last, width, top, height, selected);
+        };
+        // Иконка в невидимом столбце может загрузиться только после первого рисования.
+        unsubscribe = config.onPreviewInvalidate?.(() => {
+            if (!refresh) refresh = window.requestAnimationFrame(paint);
+        });
+        paint();
+    } else {
+        ctx.drawImage(header, x * dx, top * dy, width * dx, height * dy, 0, 0, preview.width, preview.height);
+    }
+    Object.assign(preview.style, {
+        position: "fixed",
+        inset: "0 auto auto 0",
+        margin: "0",
+        border: "none",
+        padding: "0",
+        width: w + "px",
+        height: ph + "px",
+        borderRadius: "6px",
+        boxShadow: "0 4px 16px rgba(0,0,0,.2)",
+        pointerEvents: "none",
+        zIndex: "2147483647",
+    });
+    preview.setAttribute("aria-hidden", "true");
+    preview.dataset.headerDrag = "preview";
+    return {
+        preview,
+        w,
+        ph,
+        dispose() {
+            unsubscribe?.();
+            window.cancelAnimationFrame(refresh);
+            preview.remove();
+        },
+    };
+}
+
+// В верхнем слое браузера координаты fixed остаются координатами окна даже
+// внутри transform-контейнера, прокручиваемой модалки и нативного dialog.
+function mountPreview(canvas: HTMLCanvasElement, preview: HTMLCanvasElement) {
+    const doc = canvas.ownerDocument;
+    const parent = canvas.closest("dialog[open]") ?? doc.fullscreenElement ?? doc.body;
+    parent.append(preview);
+    if (typeof preview.showPopover === "function") {
+        preview.popover = "manual";
+        preview.showPopover();
+    }
+}
+
+const position = (node: HTMLElement, x: number, y: number, height: number) => {
+    node.style.transform = "translate(" + x + "px," + y + "px)";
+    node.style.height = height + "px";
+};
+
+function startVisuals(layout: Layout, source: Hit, range: { first: number; last: number }, plan?: DragPlan) {
+    const { canvas, header, config, scroller } = layout;
+    if (!canvas || !header || !config || !scroller || !header.parentElement) return;
+    const indices = new Map<string, number>();
+    for (const [i, column] of layout.columns.entries()) {
+        if (column.id !== undefined && !column.sticky) indices.set(column.id, i);
+    }
+    const ranges = !plan || plan.headerOnly === true ? [range] : selectedRanges(indices, plan.leafKeys);
+    const parts = plan?.previewKeys ? selectedRanges(indices, plan.previewKeys) : ranges;
+    if (parts.length === 0 || ranges.length === 0) return;
+    const first = parts[0].first;
+    const last = parts[parts.length - 1].last;
+    const selected =
+        parts.length > 1
+            ? parts.flatMap(part => Array.from({ length: part.last - part.first + 1 }, (_, i) => part.first + i))
+            : undefined;
+    const row = plan?.previewRow ?? source.row;
+    const bounds = layout.bounds(canvas, first, row);
+    if (!bounds) return;
+    const copy = snapshot(
+        header,
+        { ...source, bounds },
+        { ...config, preview: plan?.headerOnly === true ? "header" : (plan?.preview ?? config.preview) },
+        layout,
+        { first, last },
+        selected
+    );
+    if (!copy) return;
+    const { preview, w, ph } = copy;
+    const masks =
+        plan?.dimmed ??
+        ranges.map(part => ({
+            first: layout.columns[part.first].id ?? "",
+            last: layout.columns[part.last].id ?? "",
+            row: plan?.previewKeys ? source.row : row,
+            scope: plan?.headerOnly === true ? "level" : "columns",
+        }));
+    const shade = document.createElement("div");
+    const line = document.createElement("div");
+    for (const layer of [shade, line]) {
+        Object.assign(layer.style, { position: "absolute", pointerEvents: "none", top: "0", left: "0" });
+        layer.setAttribute("aria-hidden", "true");
+        header.parentElement.append(layer);
+    }
+    shade.dataset.headerDrag = "source";
+    shade.style.background = layout.background;
+    shade.style.opacity = String(config.dimming ?? 0.6);
+    line.dataset.headerDrag = "indicator";
+    line.style.background = layout.accent;
+    line.style.width = "2px";
+    mountPreview(canvas, preview);
+    const cursor = scroller.style.cursor;
+    return {
+        update(current: Layout, x: number, y: number) {
+            const rect = canvas.getBoundingClientRect();
+            const scale = rect.width / current.width;
+            scroller.style.cursor = "grabbing";
+            const top = current.bounds(canvas, source.col, source.row);
+            if (scale <= 0) return;
+            const geo = geometry(
+                indices,
+                (col, level) => current.bounds(canvas, col, level),
+                rect,
+                scale,
+                current.headerHeight,
+                current.pinnedWidth
+            );
+            // Один слой для объединения масок. Пересечения сохраняют ту же прозрачность.
+            const boxes = masks.flatMap(mask => {
+                const b = geo.region(mask);
+                if (!b) return [];
+                const left = Math.max(current.pinnedWidth, b.x);
+                const right = Math.min(current.width, b.right);
+                const bottom =
+                    mask.scope === "level"
+                        ? b.bottom
+                        : mask.scope === "branch"
+                          ? current.headerHeight
+                          : rect.height / scale;
+                return right > left && bottom > b.y ? [{ x: left, y: b.y, right, bottom }] : [];
+            });
+            shade.style.display = boxes.length > 0 ? "block" : "none";
+            if (boxes.length > 0) {
+                const box =
+                    boxes.length === 1 ? boxes[0] : { x: 0, y: 0, right: current.width, bottom: rect.height / scale };
+                position(shade, box.x, box.y, box.bottom - box.y);
+                shade.style.width = box.right - box.x + "px";
+                shade.style.clipPath =
+                    boxes.length === 1
+                        ? ""
+                        : 'path("' +
+                          boxes
+                              .map(b => "M" + b.x + " " + b.y + "H" + b.right + "V" + b.bottom + "H" + b.x + "Z")
+                              .join("") +
+                          '")';
+            }
+            const px = x + w + 12 > window.innerWidth ? x - w - 12 : x + 12;
+            const py = y + ph + 12 > window.innerHeight ? y - ph - 12 : y + 12;
+            position(preview, Math.max(0, px), Math.max(0, py), ph);
+            line.style.display = "none";
+            const area = dragArea(rect, current.headerHeight, x, y, scale);
+            if (area.kind !== "header") {
+                if (area.kind !== "outside") return;
+                const outside = plan?.resolve(undefined, undefined, area);
+                return outside?.outside === true ? outside.drop : undefined;
+            }
+            if (!top) return;
+            // Стандартный кандидат остаётся на уровне захвата, даже если мышь пересекла ряд.
+            const hitY = source.row === -1 ? rect.top + (current.headerHeight - 1) * scale : top.y + scale;
+            const candidate = readHeader(current, current.hit(canvas, x, hitY));
+            const hover = plan ? readHeader(current, current.hit(canvas, x, y)) : candidate;
+            const decision = plan?.resolve(
+                hover && point(current, hover, x, y),
+                candidate && point(current, candidate, x, hitY),
+                area
+            );
+            if (plan && !decision) return;
+            if (decision?.line) {
+                const box = geo.line(decision.line);
+                if (!box) return;
+                position(line, box.x, box.y, box.height);
+                line.style.width = box.width + "px";
+                line.style.background = current.accent;
+                line.style.display = "block";
+                return decision.drop;
+            }
+            if (!hover) return;
+            const target = decision?.at === "hover" ? hover : candidate;
+            if (!target) return;
+            const targetRange = span(current, target);
+            if (!targetRange) return;
+            const a = current.bounds(canvas, targetRange.first, -1);
+            const b = current.bounds(canvas, targetRange.last, -1);
+            if (!a || !b) return;
+            const rightEdge = b.x + b.width - scale;
+            const side = decision?.side ?? (x < (a.x + rightEdge) / 2 ? "before" : "after");
+            const indicator = decision?.indicator ?? config.indicator;
+            const y0 = indicator === "header" ? 0 : (target.bounds.y - rect.top) / scale;
+            const h =
+                indicator === "branch" || indicator === "header"
+                    ? current.headerHeight - y0
+                    : target.bounds.height / scale;
+            const sourceLeaf = current.columns[source.col].id;
+            const targetLeaf = current.columns[target.col].id;
+            if (side === "inside") {
+                line.style.background = current.accent;
+                line.style.width = target.bounds.width / scale + "px";
+                position(
+                    line,
+                    (target.bounds.x - rect.left) / scale,
+                    (target.bounds.y + target.bounds.height - rect.top) / scale - 2,
+                    2
+                );
+                line.style.display = "block";
+                return decision?.drop;
+            }
+            const edge = ((side === "before" ? a.x : rightEdge) - rect.left) / scale;
+            if (edge < current.pinnedWidth || edge > current.width + 1) return;
+            if (!decision && current.config?.canDrop?.(source.key, target.key, side, sourceLeaf, targetLeaf) !== true)
+                return;
+            line.style.background = current.accent;
+            line.style.boxShadow = "none";
+            line.style.width = "2px";
+            line.style.display = "block";
+            position(line, Math.min(current.width - 2, Math.max(0, edge - 1)), y0, h);
+            return (
+                decision?.drop ?? (() => current.config?.onDrop?.(source.key, target.key, side, sourceLeaf, targetLeaf))
+            );
+        },
+        dispose() {
+            scroller.style.cursor = cursor;
+            copy.dispose();
+            shade.remove();
+            line.remove();
+        },
+    };
+}
+
+export function useHeaderDrag(getLayout: () => Layout) {
+    const latest = React.useRef(getLayout);
+    const session = React.useRef<
+        | {
+              cancel: () => void;
+              move: (ev: MouseEvent) => void;
+              up: (ev: PointerEvent) => boolean;
+              refresh: () => void;
+          }
+        | undefined
+    >(undefined);
+    React.useLayoutEffect(() => {
+        latest.current = getLayout;
+        session.current?.refresh();
+    });
+    React.useEffect(() => () => session.current?.cancel(), []);
+
+    return React.useMemo(
+        () => ({
+            down(ev: PointerEvent, args: GridMouseEventArgs, click: (args: GridMouseEventArgs) => void) {
+                session.current?.cancel();
+                const layout = latest.current();
+                const { config, canvas, scroller } = layout;
+                if (!config || !canvas || !scroller || args.isEdge || ev.button !== 0 || ev.pointerType !== "mouse")
+                    return false;
+                const source = readHeader(layout, args);
+                if (!source || !config.canDrag(source.key)) return false;
+                if (config.isHandle !== undefined) {
+                    const scale = canvas.getBoundingClientRect().width / layout.width;
+                    const x = (ev.clientX - source.bounds.x) / scale;
+                    const y = (ev.clientY - source.bounds.y) / scale;
+                    if (!config.isHandle(source.key, source.col, source.row, x, y)) return false;
+                }
+                const range = span(layout, source);
+                if (!range) return false;
+                let x = ev.clientX;
+                let y = ev.clientY;
+                let frame = 0;
+                let last = 0;
+                let visual: ReturnType<typeof startVisuals>;
+                let cancelled = false;
+                const unlock = config.onPress?.();
+                const release = () => {
+                    if (cancelled) return;
+                    cancelled = true;
+                    unlock?.();
+                    window.clearTimeout(timer);
+                    window.cancelAnimationFrame(frame);
+                    window.removeEventListener("keydown", keydown, true);
+                    window.removeEventListener("blur", cancel);
+                    window.removeEventListener("pointercancel", cancel);
+                    window.removeEventListener("scroll", schedule, true);
+                    window.removeEventListener("resize", schedule);
+                    visual?.dispose();
+                    visual = undefined;
+                };
+                function cancel() {
+                    release();
+                    session.current = undefined;
+                }
+                function keydown(e: KeyboardEvent) {
+                    if (e.key === "Escape" && !cancelled) {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        release();
+                    }
+                }
+                function draw(time: number) {
+                    frame = 0;
+                    if (!visual || !canvas || !scroller) return;
+                    const current = latest.current();
+                    visual.update(current, x, y);
+                    if (current.config?.autoScroll === false || scroller.scrollWidth <= scroller.clientWidth) return;
+                    const rect = canvas.getBoundingClientRect();
+                    const left = rect.left + (current.pinnedWidth * rect.width) / current.width;
+                    if (y < rect.top || y > rect.bottom || x < left || x > rect.right) return;
+                    const edge = Math.min(32, (rect.right - left) / 3);
+                    const depth = 1 - Math.min(x - left, rect.right - x) / edge;
+                    if (depth <= 0) return;
+                    const direction = x - left < edge ? -1 : 1;
+                    const step = Math.max(1, Math.min(time - last, 32) * 0.72 * depth * depth);
+                    last = time;
+                    const previous = scroller.scrollLeft;
+                    scroller.scrollLeft += direction * step;
+                    if (previous !== scroller.scrollLeft) schedule();
+                }
+                function schedule() {
+                    if (visual && !frame) frame = window.requestAnimationFrame(draw);
+                }
+                const start = () => {
+                    if (cancelled || visual) return;
+                    window.clearTimeout(timer);
+                    const current = latest.current();
+                    // Даже если первый pointermove пришёл над соседней колонкой,
+                    // снимаем шапку в исходной точке нажатия.
+                    const hit = readHeader(current, current.hit(canvas, ev.clientX, ev.clientY));
+                    if (
+                        !hit ||
+                        hit.key !== source.key ||
+                        hit.col !== source.col ||
+                        hit.row !== source.row ||
+                        current.config?.canDrag(source.key) !== true
+                    )
+                        return release();
+                    const plan = current.config.resolveDrag?.(point(current, hit, ev.clientX, ev.clientY));
+                    if (plan === null) return release();
+                    visual = startVisuals(current, hit, range, plan);
+                    if (!visual) return release();
+                    current.config.onStart?.();
+                    schedule();
+                };
+                const timer = window.setTimeout(start, config.startDelayMs ?? 200);
+                window.addEventListener("keydown", keydown, true);
+                window.addEventListener("blur", cancel);
+                window.addEventListener("pointercancel", cancel);
+                window.addEventListener("scroll", schedule, true);
+                window.addEventListener("resize", schedule);
+                session.current = {
+                    cancel,
+                    refresh() {
+                        const current = latest.current();
+                        if (
+                            !current.config ||
+                            (current.columns !== layout.columns &&
+                                (current.columns.length !== layout.columns.length ||
+                                    current.columns.some(
+                                        (column, i) =>
+                                            column.id !== layout.columns[i].id ||
+                                            column.sticky !== layout.columns[i].sticky ||
+                                            String(column.group) !== String(layout.columns[i].group)
+                                    )))
+                        )
+                            release();
+                        else schedule();
+                    },
+                    move(event) {
+                        x = event.clientX;
+                        y = event.clientY;
+                        if (!visual && Math.hypot(x - ev.clientX, y - ev.clientY) >= 4) start();
+                        schedule();
+                    },
+                    up(event) {
+                        if (event.pointerId !== ev.pointerId) return false;
+                        const consume = cancelled || visual !== undefined;
+                        const apply = visual?.update(latest.current(), event.clientX, event.clientY);
+                        cancel();
+                        if (!consume) click(args);
+                        apply?.();
+                        return consume;
+                    },
+                };
+                return true;
+            },
+            move(ev: MouseEvent) {
+                session.current?.move(ev);
+                return session.current !== undefined;
+            },
+            up(ev: PointerEvent) {
+                return session.current?.up(ev) === true;
+            },
+        }),
+        []
+    );
+}

@@ -96,23 +96,24 @@ export function clipHeaderDamage(
     cellYOffset: number,
     damage: CellSet | undefined,
     enableLowDprHairline: boolean,
-    getGroupDetails: GroupDetailsCallback | undefined
+    getGroupDetails: GroupDetailsCallback | undefined,
+    headerGroups?: DrawGridArg["headerGroups"]
 ): void {
     if (damage === undefined || damage.size === 0) return;
 
     ctx.beginPath();
     const repairPad = getDamageRepairPad(enableLowDprHairline);
 
-    const levels = getGroupLevels(effectiveColumns);
+    const levels = headerGroups?.levels ?? getGroupLevels(effectiveColumns);
     const heights = Array.isArray(groupHeaderHeight)
         ? groupHeaderHeight
         : Array.from({ length: levels }, () => groupHeaderHeight);
 
     // Слитые группы (rowspan) — тот же расчёт регионов, что в рендере/hit-test/bounds.
-    const spannedRegions =
+    const spannedRegions = headerGroups?.regions ?? (
         getGroupDetails !== undefined
             ? getSpannedGroupRegions(effectiveColumns, levels, name => getGroupDetails(name).span === true)
-            : [];
+            : []);
 
     let currentY = 0;
     for (let level = 0; level < levels; level++) {
@@ -147,6 +148,7 @@ export function clipHeaderDamage(
                     // Слитая группа: клипуем на всю слитую высоту, иначе hover-перерисовка
                     // режется по одному групп-ряду (тот же баг, что был у листовой шапки).
                     const region = findSpannedGroupRegion(spannedRegions, span[0], level);
+                    if (region !== undefined && region.level < level && region.endCol >= span[1]) return;
                     let clipH = h;
                     if (region !== undefined && region.level === level) {
                         clipH = 0;
@@ -752,6 +754,10 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
     };
     const drawHeaderTexture = () => {
         headerDrawn = true;
+        // Высота и объединения зависят от всего дерева, включая столбцы за краем окна.
+        const headerRows = typeof groupHeaderHeight === "number" && arg.headerGroups !== undefined
+            ? Array.from({ length: arg.headerGroups.levels }, () => groupHeaderHeight)
+            : groupHeaderHeight;
         drawGridHeaders(
             overlayCtx,
             effectiveCols,
@@ -760,7 +766,7 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
             width,
             translateX,
             headerHeight,
-            groupHeaderHeight,
+            headerRows,
             dragAndDropState,
             isResizing,
             selection,
@@ -773,7 +779,9 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
             drawHeaderCallback,
             drawGroupHeaderCallback,
             touchMode,
-            enableLowDprHairline
+            enableLowDprHairline,
+            arg.headerGroups?.levels,
+            arg.headerGroups?.regions
         );
 
         drawGridLines(
@@ -786,7 +794,7 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
             height,
             undefined,
             undefined,
-            groupHeaderHeight,
+            headerRows,
             totalHeaderHeight,
             getRowHeight,
             getRowThemeOverride,
@@ -1431,7 +1439,8 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
                     cellYOffset,
                     damage,
                     enableLowDprHairline,
-                    getGroupDetails
+                    getGroupDetails,
+                    arg.headerGroups
                 );
                 drawHeaderTexture();
                 overlayCtx.restore();

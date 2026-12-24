@@ -2476,27 +2476,13 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
 
             // Find start: go backwards and check if groups match at all levels from 0 to the clicked level
             for (let i = col - 1; i >= rowMarkerOffset; i--) {
-                let matches = true;
-                for (let l = 0; l <= level; l++) {
-                    if (!isGroupEqual(needle.group, mangledCols[i].group, l)) {
-                        matches = false;
-                        break;
-                    }
-                }
-                if (!matches) break;
+                if (!isGroupEqual(needle.group, mangledCols[i].group, level)) break;
                 start--;
             }
 
             // Find end: go forwards and check if groups match at all levels from 0 to the clicked level
             for (let i = col + 1; i < mangledCols.length; i++) {
-                let matches = true;
-                for (let l = 0; l <= level; l++) {
-                    if (!isGroupEqual(needle.group, mangledCols[i].group, l)) {
-                        matches = false;
-                        break;
-                    }
-                }
-                if (!matches) break;
+                if (!isGroupEqual(needle.group, mangledCols[i].group, level)) break;
                 end++;
             }
 

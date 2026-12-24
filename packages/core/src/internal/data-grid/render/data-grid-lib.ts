@@ -267,21 +267,23 @@ export function gridSelectionHasItem(sel: GridSelection, item: Item): boolean {
 }
 
 export function isGroupEqual(
-    left: string | string[] | undefined,
-    right: string | string[] | undefined,
+    left: string | readonly string[] | undefined,
+    right: string | readonly string[] | undefined,
     level?: number
 ): boolean {
     if (left === undefined && right === undefined) return true;
     if (left === undefined || right === undefined) return false;
 
-    const leftArray = Array.isArray(left) ? left : [left];
-    const rightArray = Array.isArray(right) ? right : [right];
+    const leftArray = typeof left === "string" ? [left] : left;
+    const rightArray = typeof right === "string" ? [right] : right;
 
     if (level !== undefined) {
-        // Compare at specific level
-        const leftVal = leftArray[level] ?? "";
-        const rightVal = rightArray[level] ?? "";
-        return leftVal === rightVal;
+        // Пустые ячейки нижнего ряда можно объединять только внутри одной ветви.
+        // Иначе hover соседа очищает часть слитой ячейки другого родителя.
+        for (let i = 0; i <= level; i++) {
+            if ((leftArray[i] ?? "") !== (rightArray[i] ?? "")) return false;
+        }
+        return true;
     }
 
     // Compare all levels

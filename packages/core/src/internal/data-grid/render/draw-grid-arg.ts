@@ -19,6 +19,7 @@ import type {
     FillHandle,
     CellBorderResolver,
 } from "../data-grid-types.js";
+import type { SpannedGroupRegionCols } from "./data-grid-render.walk.js";
 import type { CellSet } from "../cell-set.js";
 import type { EnqueueCallback } from "../use-animation-queue.js";
 import type { ImageWindowLoader } from "../image-window-loader-interface.js";
@@ -45,6 +46,7 @@ export interface DrawGridArg {
     readonly translateY: number;
     readonly mappedColumns: readonly MappedGridColumn[];
     readonly enableGroups: boolean;
+    readonly headerGroups?: { levels: number; regions: readonly SpannedGroupRegionCols[] };
     readonly freezeColumns: number;
     readonly dragAndDropState: DragAndDropState | undefined;
     readonly theme: FullTheme;
