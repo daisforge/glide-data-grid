@@ -15,6 +15,12 @@ export interface HeaderDrag {
     readonly previewScale?: number;
     readonly dimming?: number;
     readonly indicator?: "level" | "branch" | "header";
+    /** Команду открывает сфокусированный grid. Список и координаты запрашиваются только по клавише. */
+    readonly onKeyboardMove?: (input: {
+        columns: readonly { key: string; index: number }[];
+        current?: string;
+        bounds: (index: number, row: number) => Rectangle | undefined;
+    }) => void;
     readonly canDrag: (key: string) => boolean;
     /** Проверяется только при захвате. Для вставки доступен весь заголовок. */
     readonly isHandle?: (key: string, col: number, row: number, x: number, y: number) => boolean;
@@ -101,6 +107,9 @@ type DragPlan = {
     ) => {
         readonly line?: DragLine;
         readonly outside?: boolean;
+        readonly label?: string;
+        readonly rejected?: boolean;
+        readonly reason?: string;
         readonly at?: "hover" | "candidate";
         readonly side?: Side | "inside";
         readonly indicator?: HeaderDrag["indicator"];
@@ -219,7 +228,7 @@ function snapshot(
 
 // В верхнем слое браузера координаты fixed остаются координатами окна даже
 // внутри transform-контейнера, прокручиваемой модалки и нативного dialog.
-function mountPreview(canvas: HTMLCanvasElement, preview: HTMLCanvasElement) {
+function mountPreview(canvas: HTMLCanvasElement, preview: HTMLElement) {
     const doc = canvas.ownerDocument;
     const parent = canvas.closest("dialog[open]") ?? doc.fullscreenElement ?? doc.body;
     parent.append(preview);
@@ -285,6 +294,45 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
     line.style.background = layout.accent;
     line.style.width = "2px";
     mountPreview(canvas, preview);
+    const doc = canvas.ownerDocument;
+    const owner = canvas;
+    let action: HTMLElement | undefined;
+    function showAction(label: string | undefined, x: number, y: number) {
+        if (label === undefined) {
+            action?.remove();
+            action = undefined;
+            return;
+        }
+        if (!action) {
+            action = doc.createElement("span");
+            action.dataset.headerDrag = "action";
+            action.setAttribute("role", "status");
+            Object.assign(action.style, {
+                position: "fixed",
+                inset: "0 auto auto 0",
+                margin: "0",
+                border: "none",
+                padding: "4px 8px",
+                borderRadius: "6px",
+                pointerEvents: "none",
+                zIndex: "2147483647",
+                background: layout.frame?.theme.bgHeader ?? layout.background,
+                color: layout.frame?.theme.textHeader ?? layout.accent,
+                font: layout.frame?.theme.baseFontStyle ?? "14px sans-serif",
+                maxWidth: "min(320px, 85vw)",
+                overflowWrap: "anywhere",
+                boxShadow: "0 2px 8px rgba(0,0,0,.2)",
+            });
+            mountPreview(owner, action);
+        }
+        if (action.textContent !== label) action.textContent = label;
+        const left = Math.max(0, Math.min(x, window.innerWidth - action.offsetWidth - 6));
+        const top =
+            y + ph + action.offsetHeight + 6 < window.innerHeight
+                ? y + ph + 4
+                : Math.max(0, y - action.offsetHeight - 4);
+        action.style.transform = "translate(" + left + "px," + top + "px)";
+    }
     const cursor = scroller.style.cursor;
     return {
         update(current: Layout, x: number, y: number, moved: boolean) {
@@ -293,14 +341,14 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
             scroller.style.cursor = "grabbing";
             const top = current.bounds(canvas, source.col, source.row);
             if (scale <= 0) return;
-            const geo = geometry(
-                indices,
-                (col, level) => current.bounds(canvas, col, level),
-                rect,
-                scale,
-                current.headerHeight,
-                current.pinnedWidth
-            );
+            // Границы живут один кадр. Прокрутка и масштаб могут измениться к следующему.
+            const measured = new Map<number, Rectangle | undefined>();
+            function boundsAt(col: number, level: number) {
+                const key = level * current.columns.length + col;
+                if (!measured.has(key)) measured.set(key, current.bounds(owner, col, level));
+                return measured.get(key);
+            }
+            const geo = geometry(indices, boundsAt, rect, scale, current.headerHeight, current.pinnedWidth);
             // Один слой для объединения масок. Пересечения сохраняют ту же прозрачность.
             const boxes = masks.flatMap(mask => {
                 const b = geo.region(mask);
@@ -337,10 +385,11 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
             if (!moved) return;
             const area = dragArea(rect, current.headerHeight, x, y, scale);
             if (area.kind !== "header") {
-                if (area.kind !== "outside") return;
-                const outside = plan?.resolve(undefined, undefined, area);
-                return outside?.outside === true ? outside.drop : undefined;
+                const outside = area.kind === "outside" ? plan?.resolve(undefined, undefined, area) : undefined;
+                showAction(outside?.label, px, py);
+                return outside?.outside === true || outside?.rejected === true ? outside.drop : undefined;
             }
+            showAction(undefined, px, py);
             if (!top) return;
             // Стандартный кандидат остаётся на уровне захвата, даже если мышь пересекла ряд.
             const hitY = source.row === -1 ? rect.top + (current.headerHeight - 1) * scale : top.y + scale;
@@ -352,6 +401,7 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
                 area
             );
             if (plan && !decision) return;
+            if (decision?.rejected === true) return decision.drop;
             if (decision?.line) {
                 const box = geo.line(decision.line);
                 if (!box) return;
@@ -366,8 +416,8 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
             if (!target) return;
             const targetRange = span(current, target);
             if (!targetRange) return;
-            const a = current.bounds(canvas, targetRange.first, -1);
-            const b = current.bounds(canvas, targetRange.last, -1);
+            const a = boundsAt(targetRange.first, -1);
+            const b = boundsAt(targetRange.last, -1);
             if (!a || !b) return;
             const rightEdge = b.x + b.width - scale;
             const side = decision?.side ?? (x < (a.x + rightEdge) / 2 ? "before" : "after");
@@ -406,6 +456,7 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
         },
         dispose() {
             scroller.style.cursor = cursor;
+            action?.remove();
             copy.dispose();
             shade.remove();
             line.remove();

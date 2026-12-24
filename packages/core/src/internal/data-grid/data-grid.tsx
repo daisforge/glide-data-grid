@@ -1886,6 +1886,30 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
             const canvas = ref.current;
             if (canvas === null) return;
 
+            const keyboardMove = experimental?.headerDrag?.onKeyboardMove;
+            if (
+                keyboardMove &&
+                event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey &&
+                event.code === "KeyM"
+            ) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat && !mouseDown.current) {
+                    const selected = selection.current?.cell[0];
+                    keyboardMove({
+                        current: selected === undefined ? undefined : mappedColumns[selected]?.id,
+                        columns: mappedColumns.flatMap((column, index) =>
+                            column.sticky || column.id === undefined ? [] : [{ key: column.id, index }]
+                        ),
+                        bounds: (index, row) => getBoundsForItem(canvas, index, row),
+                    });
+                }
+                return;
+            }
+
             let bounds: Rectangle | undefined;
             let location: Item | undefined = undefined;
             if (selection.current !== undefined) {
@@ -1908,7 +1932,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
                 location,
             });
         },
-        [onKeyDown, selection, getBoundsForItem]
+        [onKeyDown, selection, getBoundsForItem, experimental?.headerDrag?.onKeyboardMove, mappedColumns]
     );
 
     const onKeyUpImpl = React.useCallback(
@@ -2470,6 +2494,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
             <canvas
                 data-testid="data-grid-canvas"
                 tabIndex={0}
+                aria-keyshortcuts={experimental?.headerDrag?.onKeyboardMove ? "Alt+M" : undefined}
                 onKeyDown={onKeyDownImpl}
                 onKeyUp={onKeyUpImpl}
                 onFocus={onCanvasFocused}

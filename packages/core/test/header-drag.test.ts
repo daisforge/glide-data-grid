@@ -236,3 +236,36 @@ test("ошибка обработчика цели снимает слои и б
     expect(unlock).toHaveBeenCalledTimes(1);
     expect(document.querySelector(dragSelector)).toBeNull();
 });
+
+test("отказ не рисует линию и уведомляет только при отпускании", () => {
+    const reject = vi.fn();
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => ({ rejected: true, drop: reject }),
+    }));
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector<HTMLElement>(indicatorSelector)?.style.display).toBe("none");
+    expect(reject).not.toHaveBeenCalled();
+    end();
+    expect(reject).toHaveBeenCalledTimes(1);
+});
+
+test("внешнее действие видно у курсора и снимается при возврате над таблицей", () => {
+    const drop = vi.fn();
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: (_hit, _candidate, area) =>
+            area?.kind === "outside" ? { outside: true, label: "Скрыть", drop } : null,
+    }));
+    start();
+    drag.move(event(320));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector("[data-header-drag=action]")?.textContent).toBe("Скрыть");
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector("[data-header-drag=action]")).toBeNull();
+    end();
+    expect(drop).not.toHaveBeenCalled();
+});
