@@ -74,8 +74,25 @@ export function measureColumn(
 
 /** Размер порции ограничивает объём временных ячеек при измерении всей колонки. */
 export const AUTO_SIZE_BATCH_ROWS = 128;
+/** Сокращаем число обращений к пользовательскому источнику, включая асинхронный. */
+export const AUTO_SIZE_SOURCE_BATCH_ROWS = 1024;
 /** Небольшие колонки выгоднее измерять сразу. */
 export const AUTO_SIZE_BATCH_THRESHOLD = 1024;
+
+// Источник может проигнорировать сигнал. Повторный запрос не должен ждать его ответа.
+export async function resolveAutoSizeCells(thunk: () => Promise<CellArray>, signal: AbortSignal): Promise<CellArray> {
+    if (signal.aborted) return [];
+    let onAbort: (() => void) | undefined;
+    const canceled = new Promise<CellArray>(resolve => {
+        onAbort = () => resolve([]);
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+        return await Promise.race([thunk(), canceled]);
+    } finally {
+        if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+    }
+}
 
 /**
  * Измеряет всю колонку с ограниченной памятью, уступая поток браузеру между
@@ -90,7 +107,8 @@ export async function measureColumnInBatches(
     maxColumnWidth: number,
     getCellRenderer: GetCellRendererCallback,
     getCells: (start: number, count: number, signal: AbortSignal) => CellArray | (() => Promise<CellArray>),
-    signal: AbortSignal
+    signal: AbortSignal,
+    batchRows = AUTO_SIZE_BATCH_ROWS
 ): Promise<SizedGridColumn | undefined> {
     let measured = measureColumn(ctx, theme, column, 0, [], minColumnWidth, maxColumnWidth, false, getCellRenderer);
     const maxWidth = Math.max(
@@ -100,10 +118,10 @@ export async function measureColumnInBatches(
 
     let sliceStarted = performance.now();
     let batchesInSlice = 0;
-    for (let start = 0; start < rows && measured.width < maxWidth; start += AUTO_SIZE_BATCH_ROWS) {
+    for (let start = 0; start < rows && measured.width < maxWidth; start += batchRows) {
         if (signal.aborted) return undefined;
-        const cellsOrThunk = getCells(start, Math.min(AUTO_SIZE_BATCH_ROWS, rows - start), signal);
-        const cells = typeof cellsOrThunk === "function" ? await cellsOrThunk() : cellsOrThunk;
+        const cellsOrThunk = getCells(start, Math.min(batchRows, rows - start), signal);
+        const cells = typeof cellsOrThunk === "function" ? await resolveAutoSizeCells(cellsOrThunk, signal) : cellsOrThunk;
         if (signal.aborted) return undefined;
         const batch = measureColumn(
             ctx,
@@ -119,7 +137,7 @@ export async function measureColumnInBatches(
         if (batch.width > measured.width) measured = batch;
         batchesInSlice++;
         if (
-            start + AUTO_SIZE_BATCH_ROWS < rows &&
+            start + batchRows < rows &&
             measured.width < maxWidth &&
             (performance.now() - sliceStarted >= 8 || batchesInSlice >= 64)
         ) {
@@ -145,6 +163,7 @@ export function useColumnSizer(
 ): {
     readonly sizedColumns: readonly InnerGridColumn[];
     readonly nonGrowWidth: number;
+    readonly columnSignature: string;
 } {
     const rowsRef = React.useRef(rows);
     const getCellsForSelectionRef = React.useRef(getCellsForSelection);
@@ -182,7 +201,7 @@ export function useColumnSizer(
     // Сравниваем по набору id. Ресайз колонки (изменение width) не сбрасывает,
     // т.к. id остаются прежними.
     const columnsSignatureRef = React.useRef<string>("");
-    const signature = columns.map(c => c.id ?? c.title).join(",");
+    const signature = React.useMemo(() => JSON.stringify(columns.map(c => c.id ?? c.title)), [columns]);
     if (signature !== columnsSignatureRef.current) {
         columnsSignatureRef.current = signature;
         growAppliedRef.current = false;
@@ -430,6 +449,7 @@ export function useColumnSizer(
         return {
             sizedColumns: result,
             nonGrowWidth: totalWidth,
+            columnSignature: signature,
         };
-    }, [clientWidth, columns, ctx, selectedData, theme, minColumnWidth, maxColumnWidth, getCellRenderer]);
+    }, [clientWidth, columns, ctx, selectedData, theme, minColumnWidth, maxColumnWidth, getCellRenderer, signature]);
 }

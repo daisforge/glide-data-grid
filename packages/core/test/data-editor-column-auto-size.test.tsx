@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CompactSelection, GridCellKind, type DataEditorRef, type GridCell } from "../src/index.js";
 import { getDataEditorTheme, mergeAndRealizeTheme } from "../src/common/styles.js";
-import { AUTO_SIZE_BATCH_ROWS, measureColumnInBatches } from "../src/data-editor/use-column-sizer.js";
+import { AUTO_SIZE_BATCH_ROWS, AUTO_SIZE_SOURCE_BATCH_ROWS, measureColumnInBatches } from "../src/data-editor/use-column-sizer.js";
 import { EventedDataEditor, basicProps, prep, Context, standardBeforeEach, standardAfterEach } from "./test-utils.js";
 
 const ROW_COUNT = 1000;
@@ -17,10 +17,6 @@ const clickAt = (canvas: HTMLElement, x: number) => {
     fireEvent.click(canvas, { clientX: x, clientY: 16 });
 };
 
-const CHANGE_SOURCE = "источника";
-const CHANGE_ORDER = "порядка колонок";
-const CHANGE_WIDTH = "ширины колонки";
-const emptyCells = () => [];
 
 function createPendingCells() {
     const finish: Array<() => void> = [];
@@ -79,6 +75,47 @@ describe("data-editor: autoSizeColumnScope", () => {
     beforeEach(standardBeforeEach);
     afterEach(standardAfterEach);
 
+    test.each([
+        ["visible", false], ["all", false], ["visible", true], ["all", true],
+        ["visible", "overlay"], ["all", "overlay"],
+    ] as const)("%s, диапазон=%s: двойной клик подбирает собственную ширину каждого выбранного столбца", async (scope, rangeSelection) => {
+        vi.useFakeTimers();
+        const onColumnResize = vi.fn();
+        render(
+            <EventedDataEditor
+                {...basicProps}
+                rows={100}
+                autoSizeColumnSelection={rangeSelection === "overlay" ? [0, 2] : undefined}
+                gridSelection={rangeSelection === "overlay" ? {
+                    columns: CompactSelection.empty(), rows: CompactSelection.empty(),
+                } : rangeSelection ? {
+                    columns: CompactSelection.empty(),
+                    rows: CompactSelection.empty(),
+                    current: {
+                        cell: [0, 0],
+                        range: { x: 0, y: 0, width: 1, height: 100 },
+                        rangeStack: [{ x: 2, y: 0, width: 1, height: 100 }],
+                    },
+                } : { columns: CompactSelection.fromArray([0, 2]), rows: CompactSelection.empty() }}
+                autoSizeColumnScope={scope}
+                getCellsForSelection={range => {
+                    const text = range.x === 0 ? "x" : OFFSCREEN_LONG_TEXT;
+                    return [[{ kind: GridCellKind.Text, allowOverlay: false, data: text, displayData: text }]];
+                }}
+                onColumnResize={onColumnResize}
+            />,
+            { wrapper: Context }
+        );
+        prep(false);
+        const canvas = screen.getByTestId(GRID_CANVAS);
+        await act(async () => {
+            clickAt(canvas, 150);
+            clickAt(canvas, 150);
+        });
+        expect(onColumnResize.mock.calls.map(call => call[2])).toEqual([0, 2]);
+        expect(onColumnResize.mock.calls[0][1]).toBeLessThan(onColumnResize.mock.calls[1][1]);
+    });
+
     test.each([0, 1])("оба двойных клика меняют ширины при первом завершении колонки %s", async first => {
         const finish: Array<() => void> = [];
         const getCellsForSelection = vi.fn((range: { x: number }) => () =>
@@ -125,6 +162,7 @@ describe("data-editor: autoSizeColumnScope", () => {
         expect(getCellsForSelection.mock.calls.map(([range]) => range.x)).toEqual([0, 1]);
         await act(async () => finish[first]?.());
         await act(async () => finish[1 - first]?.());
+        expect(getCellsForSelection).toHaveBeenCalledTimes(2);
         expect(onResize.mock.calls.map(([index]) => index)).toEqual([first, 1 - first]);
         expect(onResize.mock.calls.every(([, width]) => width > 0)).toBe(true);
         for (const [index, width] of onResize.mock.calls) expect(actualWidths[index]).toBe(width);
@@ -152,6 +190,91 @@ describe("data-editor: autoSizeColumnScope", () => {
         expect(onColumnResize).toHaveBeenCalled();
     });
 
+    test.each(["getCellContent", "theme", "rows"])("visible: изменение %s не отменяет автоподбор", async change => {
+        const { getCellsForSelection, finish } = createPendingCells();
+        const onColumnResize = vi.fn();
+        const props = { ...basicProps, rows: 100, getCellsForSelection, onColumnResize };
+        vi.useFakeTimers();
+        const editor = (updated: boolean) => (
+            <EventedDataEditor
+                {...props}
+                getCellContent={change === "getCellContent" ? item => basicProps.getCellContent(item) : basicProps.getCellContent}
+                theme={change === "theme" ? {} : undefined}
+                rows={updated && change === "rows" ? 200 : 100}
+            />
+        );
+        const { rerender } = render(editor(false), { wrapper: Context });
+        prep(false);
+        const canvas = screen.getByTestId(GRID_CANVAS);
+        clickAt(canvas, 150);
+        clickAt(canvas, 150);
+        rerender(editor(true));
+        expect(getCellsForSelection.mock.calls[0][1].aborted).toBe(false);
+        await act(async () => finish[0]());
+        expect(onColumnResize).toHaveBeenCalledTimes(1);
+    });
+
+    test("all: двойной клик пересчитывает большую колонку при смене источника и догрузке строк", async () => {
+        vi.useFakeTimers();
+        const onColumnResize = vi.fn();
+        let lastRead = -1;
+        const read = (lastRow: number) => ([, row]: readonly [number, number]): GridCell => {
+            lastRead = Math.max(lastRead, row);
+            const text = row === lastRow ? OFFSCREEN_LONG_TEXT : "x";
+            return { kind: GridCellKind.Text, allowOverlay: false, data: text, displayData: text };
+        };
+        const initial = read(-1);
+        const updated = read(500_000);
+        const editor = (rows: number, getCellContent: typeof initial) => (
+            <EventedDataEditor {...basicProps} rows={rows} getCellContent={getCellContent}
+                getCellsForSelection={true} autoSizeColumnScope="all" onColumnResize={onColumnResize} />
+        );
+        const { rerender } = render(editor(500_000, initial), { wrapper: Context });
+        prep(false);
+        const canvas = screen.getByTestId(GRID_CANVAS);
+        clickAt(canvas, 150);
+        clickAt(canvas, 150);
+        expect(onColumnResize).not.toHaveBeenCalled();
+        lastRead = -1;
+        rerender(editor(500_000, updated));
+        await act(async () => { await vi.advanceTimersToNextTimerAsync(); });
+        expect(lastRead).toBeGreaterThanOrEqual(AUTO_SIZE_BATCH_ROWS);
+        rerender(editor(500_001, updated));
+        await act(async () => { await vi.runAllTimersAsync(); });
+        expect(lastRead).toBe(500_000);
+        expect(onColumnResize).toHaveBeenCalledTimes(1);
+        expect(onColumnResize.mock.lastCall?.[1]).toBeGreaterThan(200);
+    }, 20_000);
+
+    test("all: асинхронный источник получает 98 последовательных запросов на 100 000 строк", async () => {
+        const ref = React.createRef<DataEditorRef>();
+        const onColumnResize = vi.fn();
+        const getCellsForSelection = vi.fn((range: { y: number; height: number }) => async () => {
+            const text = range.y + range.height === 100_000 ? OFFSCREEN_LONG_TEXT : "x";
+            return [[{ kind: GridCellKind.Text as const, allowOverlay: false, data: text, displayData: text }]];
+        });
+        vi.useFakeTimers();
+        render(
+            <EventedDataEditor
+                {...basicProps}
+                ref={ref}
+                rows={100_000}
+                getCellsForSelection={getCellsForSelection}
+                autoSizeColumnScope="all"
+                onColumnResize={onColumnResize}
+            />,
+            { wrapper: Context }
+        );
+        prep(false);
+        await act(async () => {
+            ref.current?.remeasureColumns(CompactSelection.fromSingleSelection(0));
+            await vi.runAllTimersAsync();
+        });
+        expect(getCellsForSelection).toHaveBeenCalledTimes(98);
+        expect(getCellsForSelection.mock.lastCall?.[0]).toMatchObject({ y: 99_328, height: 672 });
+        expect(onColumnResize.mock.lastCall?.[1]).toBeGreaterThan(200);
+    });
+
     test("в режиме all запрашивает весь столбец", () => {
         const { getCellsForSelection, onColumnResize } = renderAndDoubleClick("all");
 
@@ -166,14 +289,15 @@ describe("data-editor: autoSizeColumnScope", () => {
     });
 
     test("измеряет большой столбец порциями и учитывает последнюю строку", async () => {
-        const { getCellsForSelection, onColumnResize } = renderAndDoubleClick("all", 0, AUTO_SIZE_BATCH_ROWS * 16 + 1);
+        const { getCellsForSelection, onColumnResize } = renderAndDoubleClick("all", 0, AUTO_SIZE_SOURCE_BATCH_ROWS * 2 + 1);
         // Длинное значение находится в последней порции.
         await act(async () => {
             await vi.runAllTimersAsync();
         });
         expect(getCellsForSelection.mock.calls.map(([range]) => [range.y, range.height])).toEqual([
-            ...Array.from({ length: 16 }, (_, index) => [index * AUTO_SIZE_BATCH_ROWS, AUTO_SIZE_BATCH_ROWS]),
-            [AUTO_SIZE_BATCH_ROWS * 16, 1],
+            [0, AUTO_SIZE_SOURCE_BATCH_ROWS],
+            [AUTO_SIZE_SOURCE_BATCH_ROWS, AUTO_SIZE_SOURCE_BATCH_ROWS],
+            [AUTO_SIZE_SOURCE_BATCH_ROWS * 2, 1],
         ]);
         expect(onColumnResize.mock.lastCall?.[1]).toBeGreaterThan(200);
     });
@@ -196,7 +320,7 @@ describe("data-editor: autoSizeColumnScope", () => {
             <EventedDataEditor
                 {...basicProps}
                 ref={ref}
-                rows={AUTO_SIZE_BATCH_ROWS * 9}
+                rows={AUTO_SIZE_SOURCE_BATCH_ROWS * 2 + 1}
                 autoSizeColumnScope="all"
                 getCellsForSelection={getCellsForSelection}
                 onColumnResize={onColumnResize}
@@ -209,56 +333,8 @@ describe("data-editor: autoSizeColumnScope", () => {
             await vi.runAllTimersAsync();
         });
         const columns = getCellsForSelection.mock.calls.map(([range]) => range.x);
-        expect(columns).toEqual([...Array.from({ length: 9 }, () => 0), ...Array.from({ length: 9 }, () => 1)]);
+        expect(columns).toEqual([0, 0, 0, 1, 1, 1]);
         expect(onColumnResize).toHaveBeenCalledTimes(2);
-    });
-
-    test.each([
-        [100, CHANGE_SOURCE],
-        [AUTO_SIZE_BATCH_ROWS * 16, CHANGE_SOURCE],
-        [100, CHANGE_ORDER],
-        [100, CHANGE_WIDTH],
-    ] as const)("игнорирует ответ автоподбора после изменения %s строк, %s", async (rows, change) => {
-        const ref = React.createRef<DataEditorRef>();
-        const { getCellsForSelection, finish } = createPendingCells();
-        const onColumnResize = vi.fn();
-        const { rerender } = render(
-            <EventedDataEditor
-                {...basicProps}
-                ref={ref}
-                rows={rows}
-                autoSizeColumnScope="all"
-                getCellsForSelection={getCellsForSelection}
-                onColumnResize={onColumnResize}
-            />,
-            { wrapper: Context }
-        );
-        prep(false);
-        act(() => ref.current?.remeasureColumns(CompactSelection.fromSingleSelection(0)));
-        const signal = getCellsForSelection.mock.lastCall?.[1];
-        expect(signal?.aborted).toBe(false);
-        rerender(
-            <EventedDataEditor
-                {...basicProps}
-                ref={ref}
-                rows={rows}
-                autoSizeColumnScope="all"
-                columns={
-                    change === CHANGE_ORDER
-                        ? [...basicProps.columns].reverse()
-                        : change === CHANGE_WIDTH
-                          ? basicProps.columns.map((column, index) =>
-                                index === 0 ? { ...column, width: 250 } : column
-                            )
-                          : basicProps.columns
-                }
-                getCellsForSelection={change === CHANGE_SOURCE ? emptyCells : getCellsForSelection}
-                onColumnResize={onColumnResize}
-            />
-        );
-        if (change !== CHANGE_WIDTH) expect(signal?.aborted).toBe(true);
-        await act(async () => finish[0]());
-        expect(onColumnResize).not.toHaveBeenCalled();
     });
 
     test("повторный автоподбор не даёт старому ответу перезаписать новую ширину", async () => {

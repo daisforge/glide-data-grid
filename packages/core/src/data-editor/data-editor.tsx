@@ -64,8 +64,10 @@ import { normalizeStickyIndexes } from "../internal/data-grid/render/data-grid-f
 import { GroupRename } from "./group-rename.js";
 import {
     AUTO_SIZE_BATCH_THRESHOLD,
+    AUTO_SIZE_SOURCE_BATCH_ROWS,
     measureColumn,
     measureColumnInBatches,
+    resolveAutoSizeCells,
     useColumnSizer,
 } from "./use-column-sizer.js";
 import { isHotkey } from "../common/is-hotkey.js";
@@ -684,9 +686,18 @@ export interface DataEditorProps extends Props, Pick<DataGridSearchProps, "image
      * на границу столбца и при вызове `remeasureColumns`.
      * `visible` — строки в видимой области; `all` — все строки таблицы.
      * По умолчанию используется `visible`.
+     * При группировке используются индексы строк сетки, как при отрисовке.
+     * В режиме `all` смена источника или числа строк перезапускает измерение.
+     * Для изменения данных внутри стабильного источника вызовите `remeasureColumns`.
      * @group Columns
      */
     readonly autoSizeColumnScope?: "visible" | "all";
+
+    /** Дополнительные выбранные столбцы для автоподбора по двойному клику (индексы без row marker).
+     * Позволяет обёрткам хранить выделение отдельно от gridSelection.
+     * @group Columns
+     */
+    readonly autoSizeColumnSelection?: readonly number[];
 
     /** The number of columns which should remain in place when scrolling horizontally. The row marker column, if
      * enabled is always frozen and is not included in this count.
@@ -1013,6 +1024,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         maxColumnWidth: maxColumnWidthIn = 500,
         maxColumnAutoWidth: maxColumnAutoWidthIn,
         autoSizeColumnScope = "visible",
+        autoSizeColumnSelection,
         provideEditor,
         trailingRowOptions,
         freezeTrailingRows = 0,
@@ -1132,7 +1144,9 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     }, [gridSelectionOuter, rowMarkerOffset]);
     const gridSelection = gridSelectionOuterMangled ?? gridSelectionInner;
 
-    const abortControllerRef = React.useRef<AbortController | undefined>(undefined) as React.MutableRefObject<AbortController>;
+    const abortControllerRef = React.useRef<AbortController | undefined>(
+        undefined
+    ) as React.MutableRefObject<AbortController>;
     if (abortControllerRef.current === undefined) abortControllerRef.current = new AbortController();
 
     React.useEffect(() => () => abortControllerRef?.current.abort(), []);
@@ -1140,7 +1154,6 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     // Независимая отмена автоподбора каждой колонки.
     const autoSizeRequests = React.useRef(new Map<number, AbortController>());
     const autoSizeIntents = React.useRef(new Map<number, symbol>());
-    const autoSizeBatchGeneration = React.useRef(0);
     const beginAutoSize = React.useCallback((index: number) => {
         autoSizeRequests.current.get(index)?.abort();
         autoSizeRequests.current.delete(index);
@@ -1148,8 +1161,6 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         autoSizeIntents.current.set(index, intent);
         return intent;
     }, []);
-    const columnIds = JSON.stringify(columnsIn.map(column => column.id ?? column.title));
-
     const [getCellsForSelection, getCellsForSeletionDirect] = useCellsForSelection(
         getCellsForSelectionIn,
         getCellContent,
@@ -1199,7 +1210,6 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         },
         [onGridSelectionChange, getCellsForSelection, rowMarkerOffset, spanRangeBehavior]
     );
-
 
     const onColumnResize = whenDefined(
         onColumnResizeIn,
@@ -1305,7 +1315,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     );
 
     // eslint-disable-next-line prefer-const
-    let { sizedColumns: columns, nonGrowWidth } = useColumnSizer(
+    let { sizedColumns: columns, nonGrowWidth, columnSignature } = useColumnSizer(
         columnsIn,
         rows,
         getCellsForSeletionDirect,
@@ -1317,6 +1327,25 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         abortControllerRef.current
     );
     if (rowMarkers !== "none") nonGrowWidth += rowMarkerWidth;
+
+    // При перестановке колонок индекс может указывать на другую колонку.
+    // Отменяем и текущие запросы, и ещё не начатые измерения.
+    React.useLayoutEffect(() => {
+        const requests = autoSizeRequests.current;
+        const intents = autoSizeIntents.current;
+        return () => {
+            intents.clear();
+            for (const request of requests.values()) request.abort();
+            requests.clear();
+        };
+    }, [autoSizeColumnScope, columnSignature]);
+
+    // При обновлении данных сохраняем намерение измерить ту же колонку.
+    // Учитываем только тот источник, который реально читает автоподбор.
+    React.useLayoutEffect(() => {
+        if (autoSizeColumnScope !== "all") return;
+        for (const request of autoSizeRequests.current.values()) request.abort();
+    }, [autoSizeColumnScope, getCellsForAutoSize, rows]);
 
     const enableGroups = React.useMemo(() => {
         return columns.some(c => c.group !== undefined);
@@ -1471,7 +1500,9 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             });
         }
 
-        const opacity = Number.isFinite(activeSelectionRangeOutlineOpacity) ? clamp(activeSelectionRangeOutlineOpacity, 0, 1) : 1;
+        const opacity = Number.isFinite(activeSelectionRangeOutlineOpacity)
+            ? clamp(activeSelectionRangeOutlineOpacity, 0, 1)
+            : 1;
         if (highlightRange !== undefined && opacity > 0) {
             regions.push({
                 color: withAlpha(mergedTheme.accentColor, opacity),
@@ -2429,11 +2460,14 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     // верхнюю-левую ячейку блока (как в Excel). Клик мышью память сбрасывает.
     const arrowLaneRef = React.useRef<{ row?: number; col?: number }>({});
     const touchDownArgs = React.useRef(visibleRegion);
-    const mouseDownData = React.useRef<{
-        time: number;
-        button: number;
-        location: Item;
-    } | undefined>(undefined);
+    const mouseDownData = React.useRef<
+        | {
+              time: number;
+              button: number;
+              location: Item;
+          }
+        | undefined
+    >(undefined);
     const onMouseDown = React.useCallback(
         (args: GridMouseEventArgs) => {
             isPrevented.current = false;
@@ -2454,10 +2488,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             // на полосе. В колоночной зоне полоса может стоять там, где нет resize-грани
             // (край таблицы, колонка с выключенным ресайзом), поэтому ранний return по
             // isEdge ниже её не покрывает, поэтому подавляем выделение явно.
-            if (
-                (args.kind === groupHeaderKind || args.kind === "header") &&
-                args.hiddenIndicatorCol !== undefined
-            ) {
+            if ((args.kind === groupHeaderKind || args.kind === "header") && args.hiddenIndicatorCol !== undefined) {
                 return;
             }
 
@@ -2625,71 +2656,10 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     const latestAutoSizeTarget = React.useRef({ columns, columnsIn, onColumnResize });
     latestAutoSizeTarget.current = { columns, columnsIn, onColumnResize };
 
-    const previousAutoSizeSource = React.useRef({
-        getCellContent, getCellContentForAutoSize, getCellsForSelectionIn, columnsIn,
-    });
-    // Обновление ширины тоже может изменить ссылку на getCellContent.
-    // В этом случае пакет продолжится с новым источником ячеек.
-    React.useLayoutEffect(() => {
-        const previous = previousAutoSizeSource.current;
-        if (
-            previous.getCellContent !== getCellContent ||
-            previous.getCellContentForAutoSize !== getCellContentForAutoSize ||
-            previous.getCellsForSelectionIn !== getCellsForSelectionIn
-        ) {
-            const changedWidths = new Set<number>();
-            for (const [index, column] of columnsIn.entries()) {
-                const oldColumn = previous.columnsIn[index];
-                if (
-                    ("width" in column ? column.width : undefined) !==
-                    (oldColumn !== undefined && "width" in oldColumn ? oldColumn.width : undefined)
-                ) {
-                    changedWidths.add(index);
-                }
-            }
-            if (changedWidths.size === 0) {
-                autoSizeBatchGeneration.current++;
-                for (const request of autoSizeRequests.current.values()) request.abort();
-                autoSizeRequests.current.clear();
-                autoSizeIntents.current.clear();
-            } else {
-                // Изменение ширины A не должно прерывать автоподбор B.
-                for (const index of changedWidths) {
-                    autoSizeRequests.current.get(index)?.abort();
-                    autoSizeRequests.current.delete(index);
-                    autoSizeIntents.current.delete(index);
-                }
-            }
-        }
-        previousAutoSizeSource.current = { getCellContent, getCellContentForAutoSize, getCellsForSelectionIn, columnsIn };
-    });
-
-    // При смене порядка или условий измерения весь пакет больше не актуален.
-    React.useLayoutEffect(() => {
-        const requests = autoSizeRequests.current;
-        const intents = autoSizeIntents.current;
-        const generation = autoSizeBatchGeneration;
-        return () => {
-            generation.current++;
-            for (const request of requests.values()) request.abort();
-            requests.clear();
-            intents.clear();
-        };
-    }, [
-        autoSizeColumnScope,
-        rows,
-        columnIds,
-        rowMarkerOffset,
-        mergedTheme,
-        minColumnWidth,
-        maxColumnWidth,
-        getCellRenderer,
-    ]);
-
     const normalSizeColumn = React.useCallback(
-        async (col: number): Promise<boolean> => {
+        async (index: number): Promise<boolean> => {
             if (getCellsForAutoSize === undefined || onColumnResize === undefined) return true;
-            const index = col - rowMarkerOffset;
+            const col = index + rowMarkerOffset;
             const inputCol = columns[index];
             if (inputCol === undefined) return true;
             const inputWidth =
@@ -2716,7 +2686,8 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                         getCellRenderer,
                         (start, count, signal) =>
                             getCellsForAutoSize({ x: col, y: start, width: 1, height: count }, signal),
-                        controller.signal
+                        controller.signal,
+                        getCellsForSelectionIn === true ? undefined : AUTO_SIZE_SOURCE_BATCH_ROWS
                     );
                 } else {
                     const { y: visibleStartRow, height: visibleRowCount } = visibleRegionRef.current;
@@ -2731,7 +2702,9 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                         { x: col, y: rowRange.y, width: 1, height: rowRange.height },
                         controller.signal
                     );
-                    const cells = typeof cellsOrThunk === "function" ? await cellsOrThunk() : cellsOrThunk;
+                    const cells = typeof cellsOrThunk === "function"
+                        ? await resolveAutoSizeCells(cellsOrThunk, controller.signal)
+                        : cellsOrThunk;
                     if (controller.signal.aborted) return false;
                     measured = measureColumn(
                         ctx,
@@ -2768,6 +2741,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             columns,
             columnsIn,
             getCellsForAutoSize,
+            getCellsForSelectionIn,
             autoSizeColumnScope,
             maxColumnWidth,
             mergedTheme,
@@ -2781,6 +2755,31 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
 
     const latestNormalSizeColumn = React.useRef(normalSizeColumn);
     latestNormalSizeColumn.current = normalSizeColumn;
+
+    const runAutoSize = React.useCallback(async (index: number, intent: symbol) => {
+        try {
+            while (autoSizeIntents.current.get(index) === intent) {
+                if (await latestNormalSizeColumn.current(index)) return;
+            }
+        } finally {
+            if (autoSizeIntents.current.get(index) === intent) autoSizeIntents.current.delete(index);
+        }
+    }, []);
+
+    const remeasureColumns = React.useCallback((cols: CompactSelection) => {
+        // Регистрируем все колонки сразу, чтобы новые запросы заменяли только совпадающие.
+        const tasks = [...cols].map(col => ({ col, intent: beginAutoSize(col) }));
+        if (autoSizeColumnScope === "all") {
+            const remeasure = async () => {
+                for (const { col, intent } of tasks) {
+                    await runAutoSize(col, intent);
+                }
+            };
+            void remeasure();
+        } else {
+            for (const { col, intent } of tasks) void runAutoSize(col, intent);
+        }
+    }, [autoSizeColumnScope, beginAutoSize, runAutoSize]);
 
     const [scrollDir, setScrollDir] = React.useState<GridMouseEventArgs["scrollEdge"]>();
 
@@ -3049,10 +3048,23 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 } else if (args.isEdge) {
                     if (args.isDoubleClick === true) {
                         const index = col - rowMarkerOffset;
-                        const intent = beginAutoSize(index);
-                        void normalSizeColumn(col).finally(() => {
-                            if (autoSizeIntents.current.get(index) === intent) autoSizeIntents.current.delete(index);
-                        });
+                        let selectedColumns = gridSelection.columns;
+                        for (const selectedIndex of autoSizeColumnSelection ?? []) {
+                            selectedColumns = selectedColumns.add(selectedIndex + rowMarkerOffset);
+                        }
+                        // TableGlide представляет выбор столбцов диапазонами на всю высоту таблицы.
+                        if (gridSelection.current !== undefined) {
+                            for (const selectedRange of [gridSelection.current.range, ...gridSelection.current.rangeStack]) {
+                                if (selectedRange.y === 0 && selectedRange.height === rows) {
+                                    selectedColumns = selectedColumns.add([selectedRange.x, selectedRange.x + selectedRange.width]);
+                                }
+                            }
+                        }
+                        remeasureColumns(
+                            selectedColumns.hasIndex(col)
+                                ? selectedColumns.offset(-rowMarkerOffset)
+                                : CompactSelection.fromSingleSelection(index)
+                        );
                     }
                 } else if (args.button === 0 && col === lastMouseDownCol && row === lastMouseDownRow) {
                     onHeaderClicked?.(clickLocation, { ...args, preventDefault });
@@ -3109,8 +3121,9 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             onGroupHeaderClicked,
             onHeaderClicked,
             onHiddenColumnsIndicatorClicked,
-            normalSizeColumn,
-            beginAutoSize,
+            remeasureColumns,
+            autoSizeColumnSelection,
+            rows,
             handleGroupHeaderSelection,
         ]
     );
@@ -3385,7 +3398,12 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                     const snapped =
                         rect === undefined
                             ? rect
-                            : expandRectToSpans(rect, getCellsForSelection, rowMarkerOffset, abortControllerRef.current);
+                            : expandRectToSpans(
+                                  rect,
+                                  getCellsForSelection,
+                                  rowMarkerOffset,
+                                  abortControllerRef.current
+                              );
                     setFillHighlightRegion(snapped);
                 } else {
                     const startedFromLastStickyRow = showTrailingBlankRow && selectedRow === rows;
@@ -4181,10 +4199,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             // фокус всегда стоял на origin и следующий шаг стрелкой был корректным.
             if (arrowStep !== undefined) {
                 const inBounds =
-                    row >= 0 &&
-                    row < rows &&
-                    col >= rowMarkerOffset &&
-                    col <= columns.length - 1 + rowMarkerOffset;
+                    row >= 0 && row < rows && col >= rowMarkerOffset && col <= columns.length - 1 + rowMarkerOffset;
                 if (inBounds) {
                     const landed = getMangledCellContent([col, row]);
                     [col, row] = getSpanOrigin(landed, col, row);
@@ -4874,34 +4889,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 }
             },
             scrollTo,
-            remeasureColumns: cols => {
-                const generation = autoSizeBatchGeneration.current;
-                // Регистрируем все колонки сразу, чтобы новые запросы заменяли только совпадающие.
-                const tasks = [...cols].map(col => ({ col, intent: beginAutoSize(col) }));
-                const remeasureColumn = async ({ col, intent }: (typeof tasks)[number]) => {
-                    try {
-                        while (
-                            generation === autoSizeBatchGeneration.current &&
-                            autoSizeIntents.current.get(col) === intent
-                        ) {
-                            if (await latestNormalSizeColumn.current(col + rowMarkerOffset)) return;
-                        }
-                    } finally {
-                        if (autoSizeIntents.current.get(col) === intent) autoSizeIntents.current.delete(col);
-                    }
-                };
-                if (autoSizeColumnScope === "all") {
-                    const remeasure = async () => {
-                        for (const task of tasks) {
-                            if (generation !== autoSizeBatchGeneration.current) return;
-                            await remeasureColumn(task);
-                        }
-                    };
-                    void remeasure();
-                } else {
-                    for (const task of tasks) void remeasureColumn(task);
-                }
-            },
+            remeasureColumns,
             getMouseArgsForPosition: (
                 posX: number,
                 posY: number,
@@ -4925,8 +4913,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         [
             appendRow,
             appendColumn,
-            autoSizeColumnScope,
-            beginAutoSize,
+            remeasureColumns,
             scrollRef,
             onCopy,
             onKeyDown,
