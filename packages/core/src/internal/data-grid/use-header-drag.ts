@@ -107,6 +107,7 @@ type DragPlan = {
     ) => {
         readonly line?: DragLine;
         readonly outside?: boolean;
+        readonly action?: string;
         readonly label?: string;
         readonly rejected?: boolean;
         readonly reason?: string;
@@ -195,7 +196,13 @@ function snapshot(
         unsubscribe = config.onPreviewInvalidate?.(() => {
             if (!refresh) refresh = window.requestAnimationFrame(paint);
         });
-        paint();
+        try {
+            paint();
+        } catch (error) {
+            window.cancelAnimationFrame(refresh);
+            unsubscribe?.();
+            throw error;
+        }
     } else {
         ctx.drawImage(header, x * dx, top * dy, width * dx, height * dy, 0, 0, preview.width, preview.height);
     }
@@ -219,9 +226,9 @@ function snapshot(
         w,
         ph,
         dispose() {
-            unsubscribe?.();
             window.cancelAnimationFrame(refresh);
             preview.remove();
+            unsubscribe?.();
         },
     };
 }
@@ -255,11 +262,18 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
     if (parts.length === 0 || ranges.length === 0) return;
     const first = parts[0].first;
     const last = parts[parts.length - 1].last;
+    const row = plan?.previewRow ?? source.row;
+    // У видимого фрагмента название группы может находиться за границей снимка.
+    const previewLevel = -row - 2;
+    const cut =
+        previewLevel >= 0 &&
+        ((first > 0 && isGroupEqual(layout.columns[first - 1].group, layout.columns[first].group, previewLevel)) ||
+            (last + 1 < layout.columns.length &&
+                isGroupEqual(layout.columns[last].group, layout.columns[last + 1].group, previewLevel)));
     const selected =
-        parts.length > 1
+        cut || parts.length > 1
             ? parts.flatMap(part => Array.from({ length: part.last - part.first + 1 }, (_, i) => part.first + i))
             : undefined;
-    const row = plan?.previewRow ?? source.row;
     const bounds = layout.bounds(canvas, first, row);
     if (!bounds) return;
     const copy = snapshot(
@@ -457,15 +471,17 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
         dispose() {
             scroller.style.cursor = cursor;
             action?.remove();
-            copy.dispose();
             shade.remove();
             line.remove();
+            copy.dispose();
         },
     };
 }
 
 export function useHeaderDrag(getLayout: () => Layout) {
     const latest = React.useRef(getLayout);
+    // Esc завершает жест сразу. Последующий up той же мыши не должен стать кликом.
+    const ignoredUp = React.useRef<number | undefined>(undefined);
     const session = React.useRef<
         | {
               pointerId: number;
@@ -489,6 +505,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
             },
             down(ev: PointerEvent, args: GridMouseEventArgs, click: (args: GridMouseEventArgs) => void) {
                 if (session.current && session.current.pointerId !== ev.pointerId) return false;
+                ignoredUp.current = undefined;
                 session.current?.cancel();
                 const layout = latest.current();
                 const { config, canvas, scroller } = layout;
@@ -517,7 +534,6 @@ export function useHeaderDrag(getLayout: () => Layout) {
                 const release = () => {
                     if (cancelled) return;
                     cancelled = true;
-                    unlock?.();
                     window.clearTimeout(timer);
                     window.cancelAnimationFrame(frame);
                     window.removeEventListener("keydown", keydown, true);
@@ -526,22 +542,34 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     window.removeEventListener("lostpointercapture", cancelPointer);
                     window.removeEventListener("scroll", schedule, true);
                     window.removeEventListener("resize", schedule);
-                    visual?.dispose();
+                    const active = visual;
                     visual = undefined;
+                    try {
+                        active?.dispose();
+                    } finally {
+                        unlock?.();
+                    }
                 };
                 function cancelPointer(event: PointerEvent) {
                     if (event.pointerId === ev.pointerId) cancel();
                 }
                 function cancel() {
-                    layout.resetPointer?.();
-                    release();
                     session.current = undefined;
+                    try {
+                        layout.resetPointer?.();
+                    } finally {
+                        release();
+                    }
+                }
+                function abort() {
+                    ignoredUp.current = ev.pointerId;
+                    cancel();
                 }
                 function keydown(e: KeyboardEvent) {
                     if (e.key === "Escape" && !cancelled) {
                         e.stopPropagation();
                         e.preventDefault();
-                        release();
+                        abort();
                     }
                 }
                 function draw(time: number) {
@@ -586,11 +614,11 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         hit.row !== source.row ||
                         current.config?.canDrag(source.key) !== true
                     )
-                        return release();
+                        return abort();
                     const plan = current.config.resolveDrag?.(point(current, hit, ev.clientX, ev.clientY));
-                    if (plan === null) return release();
+                    if (plan === null) return abort();
                     visual = startVisuals(current, hit, range, plan);
-                    if (!visual) return release();
+                    if (!visual) return abort();
                     current.config.onStart?.();
                     schedule();
                 };
@@ -625,7 +653,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                                             String(column.group) !== String(layout.columns[i].group)
                                     )))
                         )
-                            release();
+                            abort();
                         else schedule();
                     },
                     move(event) {
@@ -651,8 +679,8 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         } finally {
                             if (consume) cancel();
                             else {
-                                release();
                                 session.current = undefined;
+                                release();
                             }
                         }
                         if (!consume) click(args);
@@ -667,6 +695,10 @@ export function useHeaderDrag(getLayout: () => Layout) {
                 return session.current !== undefined;
             },
             up(ev: PointerEvent) {
+                if (ignoredUp.current !== undefined && ignoredUp.current === ev.pointerId) {
+                    ignoredUp.current = undefined;
+                    return true;
+                }
                 return session.current?.up(ev) === true;
             },
         }),

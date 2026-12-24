@@ -110,4 +110,13 @@ it("находит крайний регион среди 10 000 групп бе
         expect(findSpannedGroupRegion(many, 2 * i + 1, 1)).toBeUndefined();
     }
     expect(reads).toBeLessThan(512);
+    const wide = Array.from({ length: 20_000 }, (_, sourceIndex) => ({
+        ...columns[0],
+        sourceIndex,
+        group: ["a", "b" + sourceIndex],
+    }));
+    reads = 0;
+    for (let i = 9984; i < 10_000; i++)
+        computeBounds(2 * i, -3, 1600, 400, heights, 126, 19_968, 0, 0, 0, 10, 0, 0, wide, 32, many);
+    expect(reads).toBeLessThan(512);
 });

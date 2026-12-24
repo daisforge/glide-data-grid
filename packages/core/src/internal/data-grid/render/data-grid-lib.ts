@@ -15,7 +15,7 @@ import React from "react";
 import type { BaseDrawArgs, PrepResult } from "../../../cells/cell-types.js";
 import { split as splitText, clearCache } from "canvas-hypertxt";
 import type { FullyDefined } from "../../../common/support.js";
-import type { SpannedGroupRegionCols } from "./data-grid-render.walk.js";
+import { type SpannedGroupRegionCols, findSpannedGroupRegion } from "./spanned-group-regions.js";
 import { type ColumnLayout, type StickyAxis, columnLayoutOf } from "./data-grid-freeze.js";
 
 export interface MappedGridColumn extends FullyDefined<InnerGridColumn> {
@@ -1140,7 +1140,7 @@ export function computeBounds(
 
         // Слитая группа (rowspan): bounds на всю слитую высоту — от верха региона до низа
         // групп-шапки. x-диапазон расширяем на уровне ВЕРХА региона (spanLevel).
-        const region = spannedGroupRegions?.find(r => r.level <= level && r.startCol <= col && r.endCol >= col);
+        const region = spannedGroupRegions && findSpannedGroupRegion(spannedGroupRegions,col,level);
         const spanLevel = region?.level ?? level;
         if (region !== undefined) {
             let yTop = 0;

@@ -1,9 +1,12 @@
+import * as previewRenderer from "../src/internal/data-grid/render/draw-header-preview.js";
+import type { DrawGridArg } from "../src/internal/data-grid/render/draw-grid-arg.js";
 import { renderHook } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { type HeaderDrag, useHeaderDrag } from "../src/internal/data-grid/use-header-drag.js";
 
 afterEach(() => {
     document.body.replaceChildren();
+    vi.restoreAllMocks();
     vi.useRealTimers();
 });
 
@@ -16,7 +19,8 @@ const dragSelector = "[data-header-drag]";
 
 function setup(
     isHandle?: (key: string, col: number, row: number, x: number, y: number) => boolean,
-    resolveDrag?: HeaderDrag["resolveDrag"]
+    resolveDrag?: HeaderDrag["resolveDrag"],
+    grouped = false
 ) {
     vi.useFakeTimers();
     const canvas = document.createElement("canvas");
@@ -28,9 +32,9 @@ function setup(
     const hit = (_canvas: HTMLCanvasElement, x: number) => {
         const col = Math.min(2, Math.floor(x / 100));
         return {
-            kind: "header",
-            location: [col, -1],
-            group: "",
+            kind: grouped ? "group-header" : "header",
+            location: [col, grouped ? -2 : -1],
+            group: grouped ? "G" : "",
             bounds: bounds(canvas, col),
             localEventX: x % 100,
             localEventY: 10,
@@ -48,7 +52,17 @@ function setup(
     const onDrop = vi.fn();
     const unlock = vi.fn();
     const onPress = vi.fn(() => unlock);
-    const config = { isHandle, resolveDrag, canDrag: () => true, canDrop: () => true, onDrop, onPress };
+    const resetPointer = vi.fn();
+    const unsubscribe = vi.fn();
+    const config = {
+        onPreviewInvalidate: () => unsubscribe,
+        isHandle,
+        resolveDrag,
+        canDrag: () => true,
+        canDrop: () => true,
+        onDrop,
+        onPress,
+    };
     const { result } = renderHook(() =>
         useHeaderDrag(() => ({
             canvas,
@@ -56,19 +70,24 @@ function setup(
             scroller,
             config,
             width: 300,
-            headerHeight: 40,
+            resetPointer,
+            // Рендерер в тесте перехвачен, от кадра нужна только ширина колонок.
+            frame: grouped
+                ? ({ mappedColumns: [{ width: 100 }, { width: 100 }, { width: 100 }] } as DrawGridArg)
+                : undefined,
+            headerHeight: grouped ? 80 : 40,
             pinnedWidth: 0,
             hit,
             bounds,
             background: "white",
             accent: "blue",
-            columns: ["a", "b", "c"].map(id => ({ id, sticky: false })),
+            columns: ["a", "b", "c"].map(id => ({ id, sticky: false, group: grouped ? "G" : undefined })),
         }))
     );
     const drag = result.current;
     const start = (x = 40) => drag.down(event(x) as PointerEvent, hit(canvas, x), click);
     const end = () => drag.up(event(278) as PointerEvent);
-    return { start, end, drag, click, onDrop, onPress, unlock };
+    return { start, end, drag, click, onDrop, onPress, unlock, resetPointer, unsubscribe, header };
 }
 
 test("удержание создаёт одно превью, отпускание передаёт место вставки и очищает слои", () => {
@@ -268,4 +287,46 @@ test("внешнее действие видно у курсора и снима
     expect(document.querySelector("[data-header-drag=action]")).toBeNull();
     end();
     expect(drop).not.toHaveBeenCalled();
+});
+
+test("после Esc без pointerup сетка снова принимает перемещения и касания", () => {
+    const { start, drag, resetPointer } = setup();
+    start();
+    drag.move(event(220));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    window.dispatchEvent(new Event("blur"));
+    expect(resetPointer).toHaveBeenCalledTimes(1);
+    expect(drag.move(event(200))).toBe(false);
+    expect(drag.foreign(Object.assign(event(30), { pointerId: 45 }) as PointerEvent)).toBe(false);
+});
+const lastLeaf = () => ({ leafKeys: ["c"], resolve: () => null });
+test("при захвате последнего листа восстанавливает родителя даже в видимой группе", () => {
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, end } = setup(undefined, lastLeaf, true);
+    start();
+    drag.move(event(220));
+    expect(paint.mock.calls[0]?.slice(2, 7)).toEqual([2, 2, 100, 0, 80]);
+    end();
+});
+test("при ошибке первого рисования отписывается от обновлений превью", () => {
+    vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => {
+        throw new Error("Сбой рисования");
+    });
+    const { start, drag, unsubscribe, header } = setup(undefined, lastLeaf, true);
+    header.getBoundingClientRect = () => new DOMRect(-100, 0, 300, 41);
+    start();
+    expect(() => drag.move(event(220))).toThrow("Сбой рисования");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(drag.move(event(250))).toBe(false);
+});
+test("при исключении из unlock удаляет все слои и завершает жест", () => {
+    const { start, end, drag, unlock } = setup();
+    unlock.mockImplementation(() => {
+        throw new Error("Сбой разблокировки");
+    });
+    start();
+    drag.move(event(220));
+    expect(end).toThrow("Сбой разблокировки");
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(drag.move(event(250))).toBe(false);
 });

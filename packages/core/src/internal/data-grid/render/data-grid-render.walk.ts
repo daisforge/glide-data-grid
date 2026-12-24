@@ -1,3 +1,5 @@
+import type { SpannedGroupRegionCols } from "./spanned-group-regions.js";
+export { type SpannedGroupRegionCols, findSpannedGroupRegion } from "./spanned-group-regions.js";
 import { type Item, type Rectangle } from "../data-grid-types.js";
 import { type MappedGridColumn, isGroupEqual } from "./data-grid-lib.js";
 import { type ColumnLayout, type StickyAxis, columnLayoutOf } from "./data-grid-freeze.js";
@@ -268,12 +270,6 @@ function isScreenAdjacent(layout: ColumnLayout, left: MappedGridColumn, right: M
     return Math.abs(layout.drawX(left.sourceIndex) + left.width - layout.drawX(right.sourceIndex)) < 0.5;
 }
 
-export interface SpannedGroupRegionCols {
-    readonly level: number;
-    readonly startCol: number;
-    readonly endCol: number;
-}
-
 /**
  * Логические (без геометрии) регионы слитых групп: помеченная `isGroupSpanned` группа,
  * терминальная на своём уровне (ни у одной колонки нет группы глубже), сливает свои
@@ -306,39 +302,6 @@ export function getSpannedGroupRegions(
         );
     }
     return regions;
-}
-
-// Для полной модели терминальные регионы не пересекаются. Индекс живёт
-// ровно столько, сколько массив регионов, и не меняет порядок обхода для рендера.
-const regionIndex = new WeakMap<readonly SpannedGroupRegionCols[], readonly SpannedGroupRegionCols[] | null>();
-
-/** Регион слитой группы, покрывающий колонку `col` на групп-уровне `level` (или ниже него). */
-export function findSpannedGroupRegion(
-    regions: readonly SpannedGroupRegionCols[],
-    col: number,
-    level: number
-): SpannedGroupRegionCols | undefined {
-    if (regions.length > 32) {
-        let sorted = regionIndex.get(regions);
-        if (sorted === undefined) {
-            const index = [...regions].sort((a,b) => a.startCol - b.startCol);
-            // При штатном DnD sourceIndex может идти не по порядку.
-            sorted = index.some((r,i) => r.endCol < r.startCol || (i > 0 && index[i-1].endCol >= r.startCol)) ? null : index;
-            regionIndex.set(regions, sorted);
-        }
-        if (sorted !== null) {
-            let lo = 0;
-            let hi = sorted.length;
-            while (lo < hi) {
-                const mid = Math.floor((lo + hi) / 2);
-                if (sorted[mid].endCol < col) lo = mid + 1;
-                else hi = mid;
-            }
-            const match = sorted[lo];
-            return match !== undefined && match.startCol <= col && match.level <= level ? match : undefined;
-        }
-    }
-    return regions.find(r => r.level <= level && r.startCol <= col && r.endCol >= col);
 }
 
 export function getSpanBounds(
