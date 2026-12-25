@@ -77,3 +77,54 @@ export function geometry(
     }
     return { region, line };
 }
+
+// Линия сетки занимает 1 CSS px. При дробном масштабе она может затронуть
+// несколько физических пикселей. Сохраняем их целиком, не сдвигая дальний край.
+export function maskInset(start: number, dpr: number, scale: number) {
+    const epsilon = 0.0001;
+    return (Math.ceil((start + scale) * dpr - epsilon) - Math.floor(start * dpr + epsilon)) / (dpr * scale);
+}
+
+type Interval = { x: number; right: number };
+type MaskBox = Interval & { y: number; bottom: number };
+
+// Один путь для нескольких областей. Обрабатываем только полосы между
+// границами масок, независимо от количества строк и листьев в таблице.
+export function maskPath(
+    boxes: readonly MaskBox[],
+    pinned: number,
+    insetX: (x: number) => number,
+    insetY: (y: number) => number
+) {
+    const edges = [...new Set(boxes.flatMap(b => [b.y, b.bottom]))].sort((a, b) => a - b);
+    const ordered = [...boxes].sort((a, b) => a.x - b.x);
+    let above: Interval[] = [];
+    let path = "";
+    function fill(x: number, y: number, right: number, bottom: number) {
+        if (right > x && bottom > y) path += `M${x} ${y}H${right}V${bottom}H${x}Z`;
+    }
+    for (let i = 1; i < edges.length; i++) {
+        const y = edges[i - 1];
+        const bottom = edges[i];
+        const spans: Interval[] = [];
+        for (const box of ordered) {
+            if (box.y > y || box.bottom <= y) continue;
+            const prev = spans.at(-1);
+            if (prev && box.x <= prev.right + 0.0001) prev.right = Math.max(prev.right, box.right);
+            else spans.push({ x: box.x, right: box.right });
+        }
+        const top = Math.min(bottom, y + insetY(y));
+        let cursor = 0;
+        for (const span of spans) {
+            span.x = Math.max(pinned, span.x + insetX(span.x));
+            fill(span.x, top, span.right, bottom);
+            // Если выше тоже есть заливка, стык внутри блока не должен просвечивать.
+            while (cursor < above.length && above[cursor].right <= span.x) cursor++;
+            for (let j = cursor; j < above.length && above[j].x < span.right; j++) {
+                fill(Math.max(span.x, above[j].x), y, Math.min(span.right, above[j].right), top);
+            }
+        }
+        above = spans;
+    }
+    return path;
+}

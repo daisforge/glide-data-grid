@@ -1,6 +1,14 @@
 import * as React from "react";
 import type { GridMouseEventArgs } from "./event-args.js";
-import { dragArea, geometry, type DragArea, type DragLine, type HeaderRegion } from "./header-drag-geometry.js";
+import {
+    dragArea,
+    geometry,
+    maskInset,
+    maskPath,
+    type DragArea,
+    type DragLine,
+    type HeaderRegion,
+} from "./header-drag-geometry.js";
 import type { Rectangle } from "./data-grid-types.js";
 
 import { isGroupEqual } from "./render/data-grid-lib.js";
@@ -379,6 +387,8 @@ function startVisuals(
     }
     shade.dataset.headerDrag = "source";
     shade.style.background = layout.background;
+    shade.style.boxSizing = "border-box";
+    shade.style.backgroundClip = "content-box";
     shade.style.opacity = String(config.dimming ?? 0.6);
     line.dataset.headerDrag = "indicator";
     line.style.background = layout.accent;
@@ -451,22 +461,32 @@ function startVisuals(
                         : mask.scope === "branch"
                           ? current.headerHeight
                           : rect.height / scale;
-                return right > left && bottom > b.y ? [{ x: left, y: b.y, right, bottom }] : [];
+                return right > left && bottom > b.y ? [{ x: b.x, y: b.y, right, bottom }] : [];
             });
             shade.style.display = boxes.length > 0 ? "block" : "none";
             if (boxes.length > 0) {
-                const box =
-                    boxes.length === 1 ? boxes[0] : { x: 0, y: 0, right: current.width, bottom: rect.height / scale };
-                position(shade, box.x, box.y, box.bottom - box.y);
-                shade.style.width = box.right - box.x + "px";
-                shade.style.clipPath =
-                    boxes.length === 1
-                        ? ""
-                        : 'path("' +
-                          boxes
-                              .map(b => "M" + b.x + " " + b.y + "H" + b.right + "V" + b.bottom + "H" + b.x + "Z")
-                              .join("") +
-                          '")';
+                const dpr = window.devicePixelRatio || 1;
+                const insetX = (left: number) => maskInset(rect.left + left * scale, dpr, scale);
+                const insetY = (topEdge: number) => maskInset(rect.top + topEdge * scale, dpr, scale);
+                if (boxes.length === 1) {
+                    const box = boxes[0];
+                    const left = Math.max(current.pinnedWidth, box.x);
+                    const width = box.right - left;
+                    const height = box.bottom - box.y;
+                    position(shade, left, box.y, height);
+                    shade.style.width = width + "px";
+                    shade.style.clipPath = "";
+                    // Сначала отступаем от границы колонки, затем отсекаем невидимую часть.
+                    shade.style.paddingLeft = Math.min(width, Math.max(0, box.x + insetX(box.x) - left)) + "px";
+                    shade.style.paddingTop = Math.min(height, insetY(box.y)) + "px";
+                } else {
+                    position(shade, 0, 0, rect.height / scale);
+                    shade.style.width = current.width + "px";
+                    shade.style.padding = "0";
+                    const path = maskPath(boxes, current.pinnedWidth, insetX, insetY);
+                    if (path === "") shade.style.display = "none";
+                    else shade.style.clipPath = 'path("' + path + '")';
+                }
             }
             const px = x + w + 12 > window.innerWidth ? x - w - 12 : x + 12;
             const py = y + ph + 12 > window.innerHeight ? y - ph - 12 : y + 12;

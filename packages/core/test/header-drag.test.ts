@@ -1,5 +1,6 @@
 import * as previewRenderer from "../src/internal/data-grid/render/draw-header-preview.js";
 import type { DrawGridArg } from "../src/internal/data-grid/render/draw-grid-arg.js";
+import { maskInset, maskPath } from "../src/internal/data-grid/header-drag-geometry.js";
 import { renderHook } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { type HeaderDrag, useHeaderDrag } from "../src/internal/data-grid/use-header-drag.js";
@@ -198,6 +199,10 @@ test("подсветка строки не расширяет снимок, ве
     vi.advanceTimersByTime(20);
     const shade = document.querySelector<HTMLElement>("[data-header-drag=source]");
     const line = document.querySelector<HTMLElement>(indicatorSelector);
+    expect(shade?.style.backgroundClip).toBe("content-box");
+    expect(shade?.style.paddingLeft).toBe("1px");
+    expect(shade?.style.paddingTop).toBe("1px");
+    expect(shade?.style.opacity).toBe("0.6");
     expect(shade?.style.width).toBe("300px");
     expect(shade?.style.height).toBe("40px");
     expect(document.querySelector<HTMLElement>(previewSelector)?.style.width).toBe("85px");
@@ -428,4 +433,52 @@ test("перенос одного заголовка широкой группы
     expect(document.querySelector(previewSelector)?.textContent).toBe("");
     expect(paint.mock.calls[0]?.[7]).toEqual([0]);
     end();
+});
+
+test.each([
+    [0, 1, 1, 1],
+    [0, 2, 1, 1],
+    [203, 1.25, 1, 1.6],
+    [736, 0.8, 1, 2.5],
+    [0, 2, 0.9, 2 / 1.8],
+])("отступ маски покрывает физические пиксели границы при x=%s, DPR=%s, масштабе %s", (x, dpr, scale, expected) => {
+    expect(maskInset(x, dpr, scale)).toBeCloseTo(expected);
+});
+
+test("смежные области одного уровня не открывают внутренний разделитель", () => {
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        dimmed: [
+            { first: "b", last: "c", row: -1, scope: "level" },
+            { first: "a", last: "a", row: -1, scope: "level" },
+        ],
+        resolve: () => null,
+    }));
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    const masks = document.querySelectorAll<HTMLElement>("[data-header-drag=source]");
+    expect(masks).toHaveLength(1);
+    expect(masks[0].style.clipPath).toContain("M1 1H300V40H1Z");
+    end();
+});
+
+test("раздельные фрагменты сохраняют свои границы, отсечение слева не добавляет полоску", () => {
+    const boxes = [
+        { x: -40, y: 0, right: 100, bottom: 40 },
+        { x: 200, y: 0, right: 300, bottom: 40 },
+    ];
+    expect(maskPath(boxes, 20, () => 1, () => 1)).toBe("M20 1H100V40H20ZM201 1H300V40H201Z");
+});
+
+test("у ступенчатой маски остаётся заливка на стыке уровней и нет двойной непрозрачности", () => {
+    const boxes = [
+        { x: 0, y: 0, right: 200, bottom: 40 },
+        { x: 100, y: 0, right: 200, bottom: 80 },
+        { x: 200, y: 40, right: 300, bottom: 80 },
+    ];
+    const path = maskPath(boxes, 0, () => 1, () => 1);
+    expect(path).toContain("M1 1H200V40H1Z");
+    expect(path).toContain("M101 41H300V80H101Z");
+    expect(path).toContain("M101 40H200V41H101Z");
 });
