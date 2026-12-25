@@ -1,3 +1,5 @@
+import type { SpannedGroupRegionCols } from "./spanned-group-regions.js";
+export { type SpannedGroupRegionCols, findSpannedGroupRegion } from "./spanned-group-regions.js";
 import { type Item, type Rectangle } from "../data-grid-types.js";
 import { type MappedGridColumn, isGroupEqual } from "./data-grid-lib.js";
 import { type ColumnLayout, type StickyAxis, columnLayoutOf } from "./data-grid-freeze.js";
@@ -151,7 +153,9 @@ export type WalkGroupsCallback = (
     spanHasDeeperGroup: boolean
 ) => void;
 
-export function getGroupLevels(effectiveCols: readonly MappedGridColumn[]): number {
+type GroupColumn = { readonly group?: string | readonly string[] };
+
+export function getGroupLevels(effectiveCols: readonly GroupColumn[]): number {
     let maxLevels = 0;
     for (const col of effectiveCols) {
         if (col.group !== undefined) {
@@ -164,7 +168,7 @@ export function getGroupLevels(effectiveCols: readonly MappedGridColumn[]): numb
 
 export function getTotalGroupHeaderHeight(
     groupHeaderHeight: number | number[],
-    effectiveCols?: readonly MappedGridColumn[]
+    effectiveCols?: readonly GroupColumn[]
 ): number {
     if (Array.isArray(groupHeaderHeight)) {
         if (groupHeaderHeight.length === 0) return 0;
@@ -268,12 +272,6 @@ function isScreenAdjacent(layout: ColumnLayout, left: MappedGridColumn, right: M
     return Math.abs(layout.drawX(left.sourceIndex) + left.width - layout.drawX(right.sourceIndex)) < 0.5;
 }
 
-export interface SpannedGroupRegionCols {
-    readonly level: number;
-    readonly startCol: number;
-    readonly endCol: number;
-}
-
 /**
  * Логические (без геометрии) регионы слитых групп: помеченная `isGroupSpanned` группа,
  * терминальная на своём уровне (ни у одной колонки нет группы глубже), сливает свои
@@ -306,15 +304,6 @@ export function getSpannedGroupRegions(
         );
     }
     return regions;
-}
-
-/** Регион слитой группы, покрывающий колонку `col` на групп-уровне `level` (или ниже него). */
-export function findSpannedGroupRegion(
-    regions: readonly SpannedGroupRegionCols[],
-    col: number,
-    level: number
-): SpannedGroupRegionCols | undefined {
-    return regions.find(r => r.level <= level && r.startCol <= col && r.endCol >= col);
 }
 
 export function getSpanBounds(

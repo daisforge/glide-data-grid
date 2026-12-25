@@ -1,0 +1,484 @@
+import * as previewRenderer from "../src/internal/data-grid/render/draw-header-preview.js";
+import type { DrawGridArg } from "../src/internal/data-grid/render/draw-grid-arg.js";
+import { maskInset, maskPath } from "../src/internal/data-grid/header-drag-geometry.js";
+import { renderHook } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { type HeaderDrag, useHeaderDrag } from "../src/internal/data-grid/use-header-drag.js";
+
+afterEach(() => {
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+});
+
+const bounds = (_canvas: HTMLCanvasElement, col: number) => ({ x: col * 100, y: 0, width: 101, height: 40 });
+const event = (clientX: number) =>
+    Object.assign(new MouseEvent("pointermove", { clientX, clientY: 10 }), { pointerType: "mouse", pointerId: 1 });
+const indicatorSelector = "[data-header-drag=indicator]";
+const previewSelector = "[data-header-drag=preview]";
+const dragSelector = "[data-header-drag]";
+
+function setup(
+    isHandle?: (key: string, col: number, row: number, x: number, y: number) => boolean,
+    resolveDrag?: HeaderDrag["resolveDrag"],
+    grouped = false,
+    keys = ["a", "b", "c"]
+) {
+    vi.useFakeTimers();
+    const canvas = document.createElement("canvas");
+    const header = document.createElement("canvas");
+    const scroller = document.createElement("div");
+    document.body.append(canvas, header, scroller);
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 240);
+    header.getBoundingClientRect = () => new DOMRect(0, 0, 300, 41);
+    const hit = (_canvas: HTMLCanvasElement, x: number) => {
+        const col = Math.min(2, Math.floor(x / 100));
+        const common = {
+            group: grouped ? "G" : "",
+            bounds: bounds(canvas, col),
+            localEventX: x % 100,
+            localEventY: 10,
+            button: 0,
+            buttons: 1,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: false,
+            isTouch: false,
+            isEdge: false,
+            scrollEdge: [0, 0],
+        } as const;
+        return grouped
+            ? ({ ...common, kind: "group-header", location: [col, -2] } as const)
+            : ({ ...common, kind: "header", location: [col, -1] } as const);
+    };
+    const click = vi.fn();
+    const onDrop = vi.fn();
+    const unlock = vi.fn();
+    const onPress = vi.fn(() => unlock);
+    const resetPointer = vi.fn();
+    const unsubscribe = vi.fn();
+    let invalidate: (() => void) | undefined;
+    const config = {
+        onPreviewInvalidate: (listener: () => void) => {
+            invalidate = listener;
+            return unsubscribe;
+        },
+        isHandle,
+        resolveDrag,
+        canDrag: () => true,
+        canDrop: () => true,
+        onDrop,
+        onPress,
+    };
+    const { result } = renderHook(() =>
+        useHeaderDrag(() => ({
+            canvas,
+            header,
+            scroller,
+            config,
+            width: 300,
+            resetPointer,
+            // Рендерер в тесте перехвачен, от кадра нужна только ширина колонок.
+            frame: grouped
+                ? ({
+                      mappedColumns: keys.map(() => ({ width: 100 })),
+                      theme: {},
+                  } as unknown as DrawGridArg)
+                : undefined,
+            headerHeight: grouped ? 80 : 40,
+            pinnedWidth: 0,
+            hit,
+            bounds,
+            background: "white",
+            accent: "blue",
+            columns: keys.map(id => ({ id, sticky: false, group: grouped ? "G" : undefined })),
+        }))
+    );
+    const drag = result.current;
+    const start = (x = 40) => drag.down(event(x) as PointerEvent, hit(canvas, x), click);
+    const end = () => drag.up(event(278) as PointerEvent);
+    return { start, end, drag, click, onDrop, onPress, unlock, resetPointer, unsubscribe, header, invalidate: () => invalidate?.() };
+}
+
+test("удержание создаёт одно превью, отпускание передаёт место вставки и очищает слои", () => {
+    const { start, end, click, onDrop } = setup();
+    expect(start()).toBe(true);
+    vi.advanceTimersByTime(199);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    vi.advanceTimersByTime(20);
+    expect(document.querySelectorAll(previewSelector)).toHaveLength(1);
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(end()).toBe(true);
+    expect(onDrop).toHaveBeenCalledWith("a", "c", "after", "a", "c");
+    expect(click).not.toHaveBeenCalled();
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("Esc отменяет перенос без клика и без перестановки", () => {
+    const { start, end, click, onDrop } = setup();
+    start();
+    vi.advanceTimersByTime(220);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(end()).toBe(true);
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("короткое нажатие оставляет обычное поведение", () => {
+    const { start, end, click, onDrop } = setup();
+    start();
+    expect(end()).toBe(false);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(onDrop).not.toHaveBeenCalled();
+});
+
+test("текст не запускает жест, а после захвата за иконку доступна вся цель", () => {
+    const handle = vi.fn((_key: string, _col: number, _row: number, x: number) => x < 24);
+    const { start, end, onDrop } = setup(handle);
+    expect(start(145)).toBe(false);
+    expect(handle).toHaveBeenCalledWith("b", 1, -1, 45, 10);
+    vi.advanceTimersByTime(220);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(start(112)).toBe(true);
+    vi.advanceTimersByTime(220);
+    expect(end()).toBe(true);
+    expect(onDrop).toHaveBeenCalledWith("b", "c", "after", "b", "c");
+});
+
+test("быстрое движение сразу включает перенос из точки нажатия, не дожидаясь таймера", () => {
+    const { start, end, drag, onDrop, click, onPress, unlock } = setup(() => true);
+    start();
+    expect(onPress).toHaveBeenCalledTimes(1);
+    drag.move(event(250));
+    expect(document.querySelectorAll(previewSelector)).toHaveLength(1);
+    expect(end()).toBe(true);
+    expect(onDrop).toHaveBeenCalledWith("a", "c", "after", "a", "c");
+    expect(click).not.toHaveBeenCalled();
+    expect(unlock).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(250);
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("индикатор не сдвигается при переходе границы соседних колонок", () => {
+    const { start, end, drag } = setup();
+    start();
+    drag.move(event(190));
+    vi.advanceTimersByTime(20);
+    const indicator = document.querySelector<HTMLElement>(indicatorSelector);
+    expect(indicator?.style.transform).toBe("translate(199px,0px)");
+    drag.move(event(210));
+    vi.advanceTimersByTime(20);
+    expect(indicator?.style.transform).toBe("translate(199px,0px)");
+    end();
+});
+
+test("небольшое дрожание мыши оставляет клик, отмена снимает блокировку ровно один раз", () => {
+    const { start, end, drag, unlock, click } = setup();
+    start();
+    drag.move(event(42));
+    expect(end()).toBe(false);
+    expect(click).toHaveBeenCalledTimes(1);
+    start();
+    drag.move(event(220));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    end();
+    expect(unlock).toHaveBeenCalledTimes(2);
+});
+
+test("подсветка строки не расширяет снимок, верхняя граница не требует новой ячейки", () => {
+    const drop = vi.fn();
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        dimmed: [{ first: "a", last: "c", row: -1, scope: "level" }],
+        resolve: (_hit, _candidate, area) =>
+            area?.edges.includes("top") === true ? { line: { edge: "top", span: "table" }, drop } : null,
+    }));
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    const shade = document.querySelector<HTMLElement>("[data-header-drag=source]");
+    const line = document.querySelector<HTMLElement>(indicatorSelector);
+    expect(shade?.style.backgroundClip).toBe("content-box");
+    expect(shade?.style.paddingLeft).toBe("1px");
+    expect(shade?.style.paddingTop).toBe("1px");
+    expect(shade?.style.opacity).toBe("0.6");
+    expect(shade?.style.width).toBe("300px");
+    expect(shade?.style.height).toBe("40px");
+    expect(document.querySelector<HTMLElement>(previewSelector)?.style.width).toBe("85px");
+    expect(line?.style.width).toBe("300px");
+    expect(line?.style.height).toBe("2px");
+    expect(drop).not.toHaveBeenCalled();
+    end();
+    expect(drop).toHaveBeenCalledTimes(1);
+});
+
+test("перенос за вторую ручку расширяет снимок влево и закрывает сброс над данными", () => {
+    const drop = vi.fn();
+    const { start, drag } = setup(undefined, () => ({
+        leafKeys: ["a", "b"],
+        resolve: () => ({ line: { edge: "bottom", anchor: { first: "c", last: "c", row: -1 } }, drop }),
+    }));
+    start(120);
+    drag.move(event(250));
+    vi.advanceTimersByTime(20);
+    const line = document.querySelector<HTMLElement>(indicatorSelector);
+    expect(line?.style.transform).toBe("translate(200px,38px)");
+    expect(line?.style.width).toBe("100px");
+    expect(document.querySelector<HTMLElement>(previewSelector)?.style.width).toBe("170px");
+    drag.up(
+        Object.assign(new MouseEvent("pointerup", { clientX: 240, clientY: 120 }), { pointerId: 1 }) as PointerEvent
+    );
+    expect(drop).not.toHaveBeenCalled();
+});
+
+test("долгое нажатие у верхнего края без перемещения показывает только превью", () => {
+    const drop = vi.fn();
+    const { start, drag } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => ({ line: { edge: "top", span: "table" }, drop }),
+    }));
+    start();
+    vi.advanceTimersByTime(260);
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    expect(document.querySelector<HTMLElement>(indicatorSelector)?.style.display).toBe("none");
+    drag.up(event(42) as PointerEvent);
+    expect(drop).not.toHaveBeenCalled();
+});
+
+test("отмена чужого касания не завершает перенос мышью", () => {
+    const { start, drag, end, onDrop } = setup();
+    start();
+    drag.move(event(220));
+    window.dispatchEvent(Object.assign(new Event("pointercancel"), { pointerId: 45 }));
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    end();
+    expect(onDrop).toHaveBeenCalledTimes(1);
+});
+
+test("ошибка обработчика цели снимает слои и блокировку", () => {
+    const { start, drag, end, unlock } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => {
+            throw new Error("Ошибка цели");
+        },
+    }));
+    start();
+    drag.move(event(240));
+    expect(end).toThrow("Ошибка цели");
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("отказ не рисует линию и уведомляет только при отпускании", () => {
+    const reject = vi.fn();
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => ({ rejected: true, drop: reject }),
+    }));
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector<HTMLElement>(indicatorSelector)?.style.display).toBe("none");
+    expect(reject).not.toHaveBeenCalled();
+    end();
+    expect(reject).toHaveBeenCalledTimes(1);
+});
+
+test("внешнее действие видно у курсора и снимается при возврате над таблицей", () => {
+    const drop = vi.fn();
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: (_hit, _candidate, area) =>
+            area?.kind === "outside" ? { outside: true, label: "Скрыть", drop } : null,
+    }));
+    start();
+    drag.move(event(320));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector("[data-header-drag=action]")?.textContent).toBe("Скрыть");
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector("[data-header-drag=action]")).toBeNull();
+    end();
+    expect(drop).not.toHaveBeenCalled();
+});
+
+test("после Esc без pointerup сетка снова принимает перемещения и касания", () => {
+    const { start, drag, resetPointer } = setup();
+    start();
+    drag.move(event(220));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    window.dispatchEvent(new Event("blur"));
+    expect(resetPointer).toHaveBeenCalledTimes(1);
+    expect(drag.move(event(200))).toBe(false);
+    expect(drag.foreign(Object.assign(event(30), { pointerId: 45 }) as PointerEvent)).toBe(false);
+});
+const lastLeaf = () => ({ leafKeys: ["c"], resolve: () => null });
+test("при захвате последнего листа восстанавливает родителя даже в видимой группе", () => {
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, end } = setup(undefined, lastLeaf, true);
+    start();
+    drag.move(event(220));
+    expect(paint.mock.calls[0]?.slice(2, 7)).toEqual([2, 2, 100, 0, 80]);
+    end();
+});
+test("при ошибке первого рисования отписывается от обновлений превью", () => {
+    vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => {
+        throw new Error("Сбой рисования");
+    });
+    const { start, drag, unsubscribe, header } = setup(undefined, lastLeaf, true);
+    header.getBoundingClientRect = () => new DOMRect(-100, 0, 300, 41);
+    start();
+    expect(() => drag.move(event(220))).toThrow("Сбой рисования");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(drag.move(event(250))).toBe(false);
+});
+test("при исключении из unlock удаляет все слои и завершает жест", () => {
+    const { start, end, drag, unlock } = setup();
+    unlock.mockImplementation(() => {
+        throw new Error("Сбой разблокировки");
+    });
+    start();
+    drag.move(event(220));
+    expect(end).toThrow("Сбой разблокировки");
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(drag.move(event(250))).toBe(false);
+});
+
+test("ошибка отложенной отрисовки отменяет перенос и позволяет начать следующий", () => {
+    vi.spyOn(previewRenderer, "drawHeaderPreview")
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => {
+            throw new Error("Сбой обновления");
+        })
+        .mockImplementation(() => undefined);
+    const { start, drag, end, resetPointer, unsubscribe, invalidate, unlock, onDrop, click } =
+        setup(undefined, lastLeaf, true);
+    start();
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    invalidate();
+    expect(() => vi.advanceTimersByTime(20)).toThrow("Сбой обновления");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(resetPointer).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(drag.move(event(250))).toBe(false);
+    expect(end()).toBe(true);
+    expect(click).not.toHaveBeenCalled();
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(start()).toBe(true);
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    end();
+});
+
+test.each([false, true])("превью широкой ветви с разреженной выборкой %s", sparse => {
+    const keys = Array.from({ length: 10_000 }, (_, i) => String(i));
+    const leafKeys = sparse ? keys.filter((_, i) => i % 2 === 0) : keys;
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const drop = vi.fn();
+    const { start, drag, end, invalidate } = setup(
+        undefined,
+        () => ({ leafKeys, resolve: () => ({ outside: true, drop }) }),
+        true,
+        keys
+    );
+    start();
+    drag.move(event(220));
+    const preview = document.querySelector<HTMLElement>(previewSelector);
+    expect(Number.parseFloat(preview?.style.height ?? "")).toBeGreaterThan(30);
+    expect(Number.parseFloat(preview?.style.width ?? "")).toBeLessThanOrEqual(480);
+    expect(preview?.textContent?.replace(/\s/g, " ")).toBe(sparse ? "5 000 колонок" : "10 000 колонок");
+    invalidate();
+    vi.advanceTimersByTime(20);
+    expect(paint).toHaveBeenCalledTimes(2);
+    for (const call of paint.mock.calls) {
+        expect(call[6]).toBe(40);
+        expect(call[7]).toEqual([0]);
+    }
+    end();
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test.each([
+    [19, ""],
+    [20, "20 колонок"],
+    [21, "21 колонка"],
+    [22, "22 колонки"],
+    [112, "112 колонок"],
+] as const)("сохраняет полное превью до порога и склоняет счётчик для %i", (count, label) => {
+    const keys = Array.from({ length: count }, (_, i) => String(i));
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, end } = setup(undefined, undefined, true, keys);
+    start();
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)?.textContent).toBe(label);
+    expect(paint.mock.calls[0]?.[6]).toBe(label ? 40 : 80);
+    end();
+});
+
+test("перенос одного заголовка широкой группы не обещает перенести её листья", () => {
+    const keys = Array.from({ length: 100 }, (_, i) => String(i));
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, end } = setup(
+        undefined,
+        () => ({ headerOnly: true, leafKeys: [], resolve: () => null }),
+        true,
+        keys
+    );
+    start();
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)?.textContent).toBe("");
+    expect(paint.mock.calls[0]?.[7]).toEqual([0]);
+    end();
+});
+
+test.each([
+    [0, 1, 1, 1],
+    [0, 2, 1, 1],
+    [203, 1.25, 1, 1.6],
+    [736, 0.8, 1, 2.5],
+    [0, 2, 0.9, 2 / 1.8],
+])("отступ маски покрывает физические пиксели границы при x=%s, DPR=%s, масштабе %s", (x, dpr, scale, expected) => {
+    expect(maskInset(x, dpr, scale)).toBeCloseTo(expected);
+});
+
+test("смежные области одного уровня не открывают внутренний разделитель", () => {
+    const { start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        dimmed: [
+            { first: "b", last: "c", row: -1, scope: "level" },
+            { first: "a", last: "a", row: -1, scope: "level" },
+        ],
+        resolve: () => null,
+    }));
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    const masks = document.querySelectorAll<HTMLElement>("[data-header-drag=source]");
+    expect(masks).toHaveLength(1);
+    expect(masks[0].style.clipPath).toContain("M1 1H300V40H1Z");
+    end();
+});
+
+test("раздельные фрагменты сохраняют свои границы, отсечение слева не добавляет полоску", () => {
+    const boxes = [
+        { x: -40, y: 0, right: 100, bottom: 40 },
+        { x: 200, y: 0, right: 300, bottom: 40 },
+    ];
+    expect(maskPath(boxes, 20, () => 1, () => 1)).toBe("M20 1H100V40H20ZM201 1H300V40H201Z");
+});
+
+test("у ступенчатой маски остаётся заливка на стыке уровней и нет двойной непрозрачности", () => {
+    const boxes = [
+        { x: 0, y: 0, right: 200, bottom: 40 },
+        { x: 100, y: 0, right: 200, bottom: 80 },
+        { x: 200, y: 40, right: 300, bottom: 80 },
+    ];
+    const path = maskPath(boxes, 0, () => 1, () => 1);
+    expect(path).toContain("M1 1H200V40H1Z");
+    expect(path).toContain("M101 41H300V80H101Z");
+    expect(path).toContain("M101 40H200V41H101Z");
+});

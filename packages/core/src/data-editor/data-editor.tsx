@@ -90,6 +90,7 @@ import {
     type CellActivatedEventArgs,
 } from "../internal/data-grid/event-args.js";
 import { type Keybinds, useKeybindingsWithDefaults } from "./data-editor-keybindings.js";
+import { getTotalGroupHeaderHeight } from "../internal/data-grid/render/data-grid-render.walk.js";
 import type { Highlight } from "../internal/data-grid/render/data-grid-render.cells.js";
 import { useRowGroupingInner, type RowGroupingOptions } from "./row-grouping.js";
 import { useRowGrouping } from "./row-grouping-api.js";
@@ -1272,11 +1273,10 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         return columns.some(c => c.group !== undefined);
     }, [columns]);
 
-    const groupHeights = enableGroups
-        ? Array.isArray(groupHeaderHeight)
-            ? groupHeaderHeight.reduce((sum, h) => sum + h, 0)
-            : groupHeaderHeight
-        : 0;
+    const groupHeights = React.useMemo(
+        () => (enableGroups ? getTotalGroupHeaderHeight(groupHeaderHeight, columns) : 0),
+        [columns, enableGroups, groupHeaderHeight]
+    );
     const totalHeaderHeight = headerHeight + groupHeights;
 
     const numSelectedRows = gridSelection.rows.length;
@@ -2476,27 +2476,13 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
 
             // Find start: go backwards and check if groups match at all levels from 0 to the clicked level
             for (let i = col - 1; i >= rowMarkerOffset; i--) {
-                let matches = true;
-                for (let l = 0; l <= level; l++) {
-                    if (!isGroupEqual(needle.group, mangledCols[i].group, l)) {
-                        matches = false;
-                        break;
-                    }
-                }
-                if (!matches) break;
+                if (!isGroupEqual(needle.group, mangledCols[i].group, level)) break;
                 start--;
             }
 
             // Find end: go forwards and check if groups match at all levels from 0 to the clicked level
             for (let i = col + 1; i < mangledCols.length; i++) {
-                let matches = true;
-                for (let l = 0; l <= level; l++) {
-                    if (!isGroupEqual(needle.group, mangledCols[i].group, l)) {
-                        matches = false;
-                        break;
-                    }
-                }
-                if (!matches) break;
+                if (!isGroupEqual(needle.group, mangledCols[i].group, level)) break;
                 end++;
             }
 

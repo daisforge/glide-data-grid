@@ -29,7 +29,9 @@ import {
     walkColumns,
     walkGroups,
     getGroupLevels,
+    findSpannedGroupRegion,
     getSpannedGroupRegions,
+    type SpannedGroupRegionCols,
     getTotalGroupHeaderHeight,
 } from "./data-grid-render.walk.js";
 import { drawCheckbox } from "./draw-checkbox.js";
@@ -64,12 +66,13 @@ export function drawGridHeaders(
     drawHeaderCallback: DrawHeaderCallback | undefined,
     drawGroupHeaderCallback: DrawGroupHeaderCallback | undefined,
     touchMode: boolean,
-    enableLowDprHairline: boolean
+    enableLowDprHairline: boolean,
+    levels = getGroupLevels(effectiveCols),
+    regions?: readonly SpannedGroupRegionCols[]
 ) {
     const totalGroupHeaderHeight = getTotalGroupHeaderHeight(groupHeaderHeight, effectiveCols);
     const totalHeaderHeight = headerHeight + totalGroupHeaderHeight;
     if (totalHeaderHeight <= 0) return;
-    const levels = getGroupLevels(effectiveCols);
 
     ctx.fillStyle = outerTheme.bgHeader;
     ctx.fillRect(0, 0, width, totalHeaderHeight);
@@ -218,7 +221,9 @@ export function drawGridHeaders(
             damage,
             selection,
             drawGroupHeaderCallback,
-            enableLowDprHairline
+            enableLowDprHairline,
+            levels,
+            regions
         );
     }
 }
@@ -354,9 +359,10 @@ export function drawGroups(
     damage: CellSet | undefined,
     selection: GridSelection | undefined,
     drawGroupHeaderCallback: DrawGroupHeaderCallback | undefined,
-    enableLowDprHairline: boolean
+    enableLowDprHairline: boolean,
+    levels = getGroupLevels(effectiveCols),
+    regions?: readonly SpannedGroupRegionCols[]
 ) {
-    const levels = getGroupLevels(effectiveCols);
     if (levels === 0) return;
 
     const heights = Array.isArray(groupHeaderHeight)
@@ -376,7 +382,7 @@ export function drawGroups(
 
     // Слитые ГРУППЫ (rowspan): логические регионы берём из общего хелпера (единый
     // источник с hit-test/bounds/clip), затем дополняем геометрией (x/w) и mergedHeight.
-    const logicalRegions = getSpannedGroupRegions(
+    const logicalRegions = regions ?? getSpannedGroupRegions(
         effectiveCols,
         levels,
         groupName => getGroupDetails(groupName).span === true
@@ -385,7 +391,8 @@ export function drawGroups(
     if (logicalRegions.length > 0) {
         for (let level = 0; level < levels - 1; level++) {
             walkGroups(effectiveCols, width, translateX, groupHeaderHeight, level, (span, _groupName, x, _y, w) => {
-                if (!logicalRegions.some(r => r.level === level && r.startCol === span[0])) return;
+                // После горизонтальной прокрутки в кадре может остаться только конец группы.
+                if (findSpannedGroupRegion(logicalRegions, span[0], level)?.level !== level) return;
                 let mergedHeight = 0;
                 for (let k = level; k < levels; k++) mergedHeight += heights[k] ?? heights[0] ?? 0;
                 spannedGroupRegions.push({ level, startCol: span[0], endCol: span[1], x, w, mergedHeight });
