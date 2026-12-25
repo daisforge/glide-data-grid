@@ -20,7 +20,8 @@ const dragSelector = "[data-header-drag]";
 function setup(
     isHandle?: (key: string, col: number, row: number, x: number, y: number) => boolean,
     resolveDrag?: HeaderDrag["resolveDrag"],
-    grouped = false
+    grouped = false,
+    keys = ["a", "b", "c"]
 ) {
     vi.useFakeTimers();
     const canvas = document.createElement("canvas");
@@ -78,7 +79,10 @@ function setup(
             resetPointer,
             // Рендерер в тесте перехвачен, от кадра нужна только ширина колонок.
             frame: grouped
-                ? ({ mappedColumns: [{ width: 100 }, { width: 100 }, { width: 100 }] } as unknown as DrawGridArg)
+                ? ({
+                      mappedColumns: keys.map(() => ({ width: 100 })),
+                      theme: {},
+                  } as unknown as DrawGridArg)
                 : undefined,
             headerHeight: grouped ? 80 : 40,
             pinnedWidth: 0,
@@ -86,7 +90,7 @@ function setup(
             bounds,
             background: "white",
             accent: "blue",
-            columns: ["a", "b", "c"].map(id => ({ id, sticky: false, group: grouped ? "G" : undefined })),
+            columns: keys.map(id => ({ id, sticky: false, group: grouped ? "G" : undefined })),
         }))
     );
     const drag = result.current;
@@ -362,4 +366,32 @@ test("ошибка отложенной отрисовки отменяет пе
     drag.move(event(220));
     expect(document.querySelector(previewSelector)).not.toBeNull();
     end();
+});
+
+test.each([false, true])("превью широкой ветви с разреженной выборкой %s", sparse => {
+    const keys = Array.from({ length: 10_000 }, (_, i) => String(i));
+    const leafKeys = sparse ? keys.filter((_, i) => i % 2 === 0) : keys;
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const drop = vi.fn();
+    const { start, drag, end, invalidate } = setup(
+        undefined,
+        () => ({ leafKeys, resolve: () => ({ outside: true, drop }) }),
+        true,
+        keys
+    );
+    start();
+    drag.move(event(220));
+    const preview = document.querySelector<HTMLElement>(previewSelector);
+    expect(Number.parseFloat(preview?.style.height ?? "")).toBeGreaterThan(30);
+    expect(Number.parseFloat(preview?.style.width ?? "")).toBeLessThanOrEqual(480);
+    expect(preview?.textContent).toBe("+" + (leafKeys.length - 4));
+    invalidate();
+    vi.advanceTimersByTime(20);
+    expect(paint).toHaveBeenCalledTimes(2);
+    for (const call of paint.mock.calls) {
+        expect(call[7]).toEqual(sparse ? [0, 2, 4, 6] : [0, 1, 2, 3]);
+    }
+    end();
+    expect(drop).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
 });

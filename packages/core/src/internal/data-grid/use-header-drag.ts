@@ -141,6 +141,35 @@ function selectedRanges(indices: ReadonlyMap<string, number>, keys: readonly str
     return result;
 }
 
+// Когда ширина вынуждает выйти за нижнюю границу масштаба, весь блок
+// превращается в полоску. Ограничиваем только снимок, не план и не маску.
+const minPreviewScale = 0.25;
+function previewSlice(
+    layout: Layout,
+    range: { first: number; last: number },
+    selected: readonly number[] | undefined,
+    width: number,
+    available: number,
+    scale: number
+) {
+    const count = selected?.length ?? range.last - range.first + 1;
+    const frame = layout.frame;
+    if (!frame || count < 2 || (width * minPreviewScale <= available && count <= 64)) return;
+
+    const counter = Math.min(64, available / 3);
+    const indices: number[] = [];
+    let used = 0;
+    for (let i = 0; i < Math.min(16, count); i++) {
+        const index = selected?.[i] ?? range.first + i;
+        const next = used + frame.mappedColumns[index].width;
+        if (i > 0 && next * scale > available - counter) break;
+        indices.push(index);
+        used = next;
+    }
+    if (indices.length === count || used <= 0) return;
+    return { indices, width: used, remaining: count - indices.length, counter };
+}
+
 function snapshot(
     header: HTMLCanvasElement,
     source: Hit,
@@ -158,30 +187,33 @@ function snapshot(
     const x = (first.x - rect.left) / zoom;
     // Границы листа включают 1 px линии сетки. Границы группы уже обрезаны
     // по viewport, поэтому полную ширину считаем по крайним листьям.
-    const width =
+    const fullWidth =
         selected && layout.frame
             ? selected.reduce((sum, index) => sum + (layout.frame?.mappedColumns[index].width ?? 0), 0)
             : (last.x + last.width - first.x) / zoom - 1;
     const top = (source.bounds.y - rect.top) / zoom;
     const height = config.preview === "header" ? source.bounds.height / zoom : layout.headerHeight - top;
-    if (width <= 0 || height <= 0) return;
-    const clipped = selected !== undefined || x < layout.pinnedWidth || x + width > layout.width;
-    const scale = Math.min(
+    if (fullWidth <= 0 || height <= 0) return;
+    const available = Math.max(1, Math.min(480, window.innerWidth - 24));
+    const naturalScale = Math.min(
         1,
-        Math.max(0.25, config.previewScale ?? 0.85),
-        480 / width,
+        Math.max(minPreviewScale, config.previewScale ?? 0.85),
         160 / height,
-        Math.max(1, window.innerWidth - 24) / width,
         Math.max(1, window.innerHeight - 24) / height
     );
-    const preview = header.ownerDocument.createElement("canvas");
+    const slice = previewSlice(layout, range, selected, fullWidth, available, naturalScale);
+    const width = slice?.width ?? fullWidth;
+    const counterWidth = slice && !(config.preview === "header" && source.row < -1 && !selected) ? slice.counter : 0;
+    const scale = Math.min(naturalScale, (available - counterWidth) / width);
+    const clipped = slice !== undefined || selected !== undefined || x < layout.pinnedWidth || x + width > layout.width;
+    const image = header.ownerDocument.createElement("canvas");
     const dx = header.width / layout.width;
     const dy = header.height / (layout.headerHeight + 1);
-    const w = width * scale;
+    const w = width * scale + counterWidth;
     const ph = height * scale;
-    preview.width = Math.max(1, Math.ceil(w * Math.min(dx, 2)));
-    preview.height = Math.max(1, Math.ceil(ph * Math.min(dy, 2)));
-    const ctx = preview.getContext("2d");
+    image.width = Math.max(1, Math.ceil(width * scale * Math.min(dx, 2)));
+    image.height = Math.max(1, Math.ceil(ph * Math.min(dy, 2)));
+    const ctx = image.getContext("2d");
     if (!ctx) return;
 
     let refresh = 0;
@@ -191,7 +223,7 @@ function snapshot(
         const frame = layout.frame;
         if (!frame) return;
         const paint = () => {
-            drawHeaderPreview(frame, ctx, range.first, range.last, width, top, height, selected);
+            drawHeaderPreview(frame, ctx, range.first, range.last, width, top, height, slice?.indices ?? selected);
         };
         const repaint = () => {
             refresh = 0;
@@ -215,7 +247,25 @@ function snapshot(
             throw error;
         }
     } else {
-        ctx.drawImage(header, x * dx, top * dy, width * dx, height * dy, 0, 0, preview.width, preview.height);
+        ctx.drawImage(header, x * dx, top * dy, width * dx, height * dy, 0, 0, image.width, image.height);
+    }
+    let preview: HTMLElement = image;
+    if (slice && counterWidth) {
+        preview = header.ownerDocument.createElement("div");
+        Object.assign(image.style, { width: width * scale + "px", height: "100%" });
+        Object.assign(preview.style, {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            overflow: "hidden",
+            background: layout.frame?.theme.bgHeader ?? layout.background,
+            color: layout.frame?.theme.textHeader ?? layout.accent,
+            font: layout.frame?.theme.headerFontFull ?? "600 13px sans-serif",
+        });
+        const counter = header.ownerDocument.createElement("span");
+        Object.assign(counter.style, { width: counterWidth + "px", textAlign: "center" });
+        counter.textContent = "+" + slice.remaining;
+        preview.append(image, counter);
     }
     Object.assign(preview.style, {
         position: "fixed",
