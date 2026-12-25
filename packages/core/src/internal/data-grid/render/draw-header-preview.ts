@@ -17,6 +17,8 @@ export function drawHeaderPreview(
 ) {
     const { drawHeaderCallback, drawGroupHeaderCallback, groupHeaderHeight, headerHeight, theme } = frame;
     const columns = selected?.map(index => frame.mappedColumns[index]) ?? frame.mappedColumns.slice(first, last + 1);
+    // Компактная копия заголовка имеет собственную ширину, независимую от ширины листа.
+    if (columns.length === 1 && columns[0].width !== width) columns[0] = { ...columns[0], width };
     const heights = Array.isArray(groupHeaderHeight)
         ? groupHeaderHeight
         : Array.from({ length: getGroupLevels(frame.mappedColumns) }, () => groupHeaderHeight);

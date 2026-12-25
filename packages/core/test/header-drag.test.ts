@@ -384,14 +384,48 @@ test.each([false, true])("превью широкой ветви с разреж
     const preview = document.querySelector<HTMLElement>(previewSelector);
     expect(Number.parseFloat(preview?.style.height ?? "")).toBeGreaterThan(30);
     expect(Number.parseFloat(preview?.style.width ?? "")).toBeLessThanOrEqual(480);
-    expect(preview?.textContent).toBe("+" + (leafKeys.length - 4));
+    expect(preview?.textContent?.replace(/\s/g, " ")).toBe(sparse ? "5 000 колонок" : "10 000 колонок");
     invalidate();
     vi.advanceTimersByTime(20);
     expect(paint).toHaveBeenCalledTimes(2);
     for (const call of paint.mock.calls) {
-        expect(call[7]).toEqual(sparse ? [0, 2, 4, 6] : [0, 1, 2, 3]);
+        expect(call[6]).toBe(40);
+        expect(call[7]).toEqual([0]);
     }
     end();
     expect(drop).toHaveBeenCalledTimes(1);
     expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test.each([
+    [19, ""],
+    [20, "20 колонок"],
+    [21, "21 колонка"],
+    [22, "22 колонки"],
+    [112, "112 колонок"],
+] as const)("сохраняет полное превью до порога и склоняет счётчик для %i", (count, label) => {
+    const keys = Array.from({ length: count }, (_, i) => String(i));
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, end } = setup(undefined, undefined, true, keys);
+    start();
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)?.textContent).toBe(label);
+    expect(paint.mock.calls[0]?.[6]).toBe(label ? 40 : 80);
+    end();
+});
+
+test("перенос одного заголовка широкой группы не обещает перенести её листья", () => {
+    const keys = Array.from({ length: 100 }, (_, i) => String(i));
+    const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, end } = setup(
+        undefined,
+        () => ({ headerOnly: true, leafKeys: [], resolve: () => null }),
+        true,
+        keys
+    );
+    start();
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)?.textContent).toBe("");
+    expect(paint.mock.calls[0]?.[7]).toEqual([0]);
+    end();
 });
