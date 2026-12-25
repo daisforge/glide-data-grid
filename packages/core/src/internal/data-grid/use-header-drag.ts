@@ -147,6 +147,7 @@ function snapshot(
     config: HeaderDrag,
     layout: Layout,
     range: { first: number; last: number },
+    abort: () => void,
     selected?: readonly number[]
 ) {
     const rect = header.getBoundingClientRect();
@@ -184,21 +185,31 @@ function snapshot(
     if (!ctx) return;
 
     let refresh = 0;
+    let disposed = false;
     let unsubscribe: (() => void) | undefined;
     if (clipped) {
         const frame = layout.frame;
         if (!frame) return;
         const paint = () => {
-            refresh = 0;
             drawHeaderPreview(frame, ctx, range.first, range.last, width, top, height, selected);
+        };
+        const repaint = () => {
+            refresh = 0;
+            try {
+                paint();
+            } catch (error) {
+                abort();
+                throw error;
+            }
         };
         // Иконка в невидимом столбце может загрузиться только после первого рисования.
         unsubscribe = config.onPreviewInvalidate?.(() => {
-            if (!refresh) refresh = window.requestAnimationFrame(paint);
+            if (!disposed && !refresh) refresh = window.requestAnimationFrame(repaint);
         });
         try {
             paint();
         } catch (error) {
+            disposed = true;
             window.cancelAnimationFrame(refresh);
             unsubscribe?.();
             throw error;
@@ -226,6 +237,7 @@ function snapshot(
         w,
         ph,
         dispose() {
+            disposed = true;
             window.cancelAnimationFrame(refresh);
             preview.remove();
             unsubscribe?.();
@@ -250,7 +262,13 @@ const position = (node: HTMLElement, x: number, y: number, height: number) => {
     node.style.height = height + "px";
 };
 
-function startVisuals(layout: Layout, source: Hit, range: { first: number; last: number }, plan?: DragPlan) {
+function startVisuals(
+    layout: Layout,
+    source: Hit,
+    range: { first: number; last: number },
+    abort: () => void,
+    plan?: DragPlan
+) {
     const { canvas, header, config, scroller } = layout;
     if (!canvas || !header || !config || !scroller || !header.parentElement) return;
     const indices = new Map<string, number>();
@@ -282,6 +300,7 @@ function startVisuals(layout: Layout, source: Hit, range: { first: number; last:
         { ...config, preview: plan?.headerOnly === true ? "header" : (plan?.preview ?? config.preview) },
         layout,
         { first, last },
+        abort,
         selected
     );
     if (!copy) return;
@@ -500,6 +519,9 @@ export function useHeaderDrag(getLayout: () => Layout) {
 
     return React.useMemo(
         () => ({
+            active() {
+                return session.current !== undefined;
+            },
             foreign(ev: PointerEvent) {
                 return session.current !== undefined && session.current.pointerId !== ev.pointerId;
             },
@@ -617,7 +639,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         return abort();
                     const plan = current.config.resolveDrag?.(point(current, hit, ev.clientX, ev.clientY));
                     if (plan === null) return abort();
-                    visual = startVisuals(current, hit, range, plan);
+                    visual = startVisuals(current, hit, range, abort, plan);
                     if (!visual) return abort();
                     current.config.onStart?.();
                     schedule();

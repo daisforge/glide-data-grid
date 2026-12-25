@@ -1754,14 +1754,18 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         (ev: MouseEvent) => {
             const canvas = ref.current;
             const eventTarget = eventTargetRef?.current;
-            if (canvas === null || (ev.target !== canvas && ev.target !== eventTarget) || onContextMenu === undefined)
+            if (canvas === null || (ev.target !== canvas && ev.target !== eventTarget)) return;
+            if (headerDrag.active()) {
+                ev.preventDefault();
                 return;
+            }
+            if (onContextMenu === undefined) return;
             const args = getMouseArgsForPosition(canvas, ev.clientX, ev.clientY, ev);
             onContextMenu(args, () => {
                 if (ev.cancelable) ev.preventDefault();
             });
         },
-        [eventTargetRef, getMouseArgsForPosition, onContextMenu]
+        [eventTargetRef, getMouseArgsForPosition, headerDrag, onContextMenu]
     );
     useEventListener("contextmenu", onContextMenuImpl, eventTargetRef?.current ?? null, false);
 

@@ -158,6 +158,36 @@ describe("data-grid", () => {
         cleanup();
     });
 
+    test("перенос подавляет меню шапки и данных только до отмены", () => {
+        const onContextMenu = vi.fn();
+        const onPress = vi.fn(() => vi.fn());
+        const onStart = vi.fn();
+        const scroller = document.createElement("div");
+        document.body.append(scroller);
+        render(
+            <DataGrid
+                {...basicProps}
+                columns={basicProps.columns.map(c => ({ ...c, id: c.title }))}
+                eventTargetRef={{ current: scroller }}
+                experimental={{ headerDrag: { canDrag: () => true, onPress, onStart, onDrop: vi.fn() } }}
+                onContextMenu={onContextMenu}
+            />
+        );
+        const down = new MouseEvent("pointerdown", { clientX: 60, clientY: 16, bubbles: true });
+        fireEvent(scroller, Object.assign(down, { pointerType: "mouse", pointerId: 1 }));
+        expect(onPress).toHaveBeenCalledTimes(1);
+        fireEvent.pointerMove(scroller, { clientX: 210, clientY: 16 });
+        expect(onStart).toHaveBeenCalledTimes(1);
+        for (const clientY of [16, 110]) {
+            expect(fireEvent.contextMenu(scroller, { clientX: 210, clientY })).toBe(false);
+        }
+        expect(onContextMenu).not.toHaveBeenCalled();
+        fireEvent.keyDown(window, { key: "Escape" });
+        fireEvent.contextMenu(scroller, { clientX: 210, clientY: 16 });
+        expect(onContextMenu).toHaveBeenCalledTimes(1);
+        scroller.remove();
+    });
+
     test("Emits mouse down", () => {
         const spy = vi.fn();
         render(<DataGrid {...basicProps} onMouseDown={spy} />);

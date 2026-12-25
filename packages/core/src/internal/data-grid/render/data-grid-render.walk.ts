@@ -153,7 +153,9 @@ export type WalkGroupsCallback = (
     spanHasDeeperGroup: boolean
 ) => void;
 
-export function getGroupLevels(effectiveCols: readonly MappedGridColumn[]): number {
+type GroupColumn = { readonly group?: string | readonly string[] };
+
+export function getGroupLevels(effectiveCols: readonly GroupColumn[]): number {
     let maxLevels = 0;
     for (const col of effectiveCols) {
         if (col.group !== undefined) {
@@ -166,7 +168,7 @@ export function getGroupLevels(effectiveCols: readonly MappedGridColumn[]): numb
 
 export function getTotalGroupHeaderHeight(
     groupHeaderHeight: number | number[],
-    effectiveCols?: readonly MappedGridColumn[]
+    effectiveCols?: readonly GroupColumn[]
 ): number {
     if (Array.isArray(groupHeaderHeight)) {
         if (groupHeaderHeight.length === 0) return 0;

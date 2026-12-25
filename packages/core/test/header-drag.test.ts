@@ -31,9 +31,7 @@ function setup(
     header.getBoundingClientRect = () => new DOMRect(0, 0, 300, 41);
     const hit = (_canvas: HTMLCanvasElement, x: number) => {
         const col = Math.min(2, Math.floor(x / 100));
-        return {
-            kind: grouped ? "group-header" : "header",
-            location: [col, grouped ? -2 : -1],
+        const common = {
             group: grouped ? "G" : "",
             bounds: bounds(canvas, col),
             localEventX: x % 100,
@@ -47,6 +45,9 @@ function setup(
             isEdge: false,
             scrollEdge: [0, 0],
         } as const;
+        return grouped
+            ? ({ ...common, kind: "group-header", location: [col, -2] } as const)
+            : ({ ...common, kind: "header", location: [col, -1] } as const);
     };
     const click = vi.fn();
     const onDrop = vi.fn();
@@ -54,8 +55,12 @@ function setup(
     const onPress = vi.fn(() => unlock);
     const resetPointer = vi.fn();
     const unsubscribe = vi.fn();
+    let invalidate: (() => void) | undefined;
     const config = {
-        onPreviewInvalidate: () => unsubscribe,
+        onPreviewInvalidate: (listener: () => void) => {
+            invalidate = listener;
+            return unsubscribe;
+        },
         isHandle,
         resolveDrag,
         canDrag: () => true,
@@ -73,7 +78,7 @@ function setup(
             resetPointer,
             // Рендерер в тесте перехвачен, от кадра нужна только ширина колонок.
             frame: grouped
-                ? ({ mappedColumns: [{ width: 100 }, { width: 100 }, { width: 100 }] } as DrawGridArg)
+                ? ({ mappedColumns: [{ width: 100 }, { width: 100 }, { width: 100 }] } as unknown as DrawGridArg)
                 : undefined,
             headerHeight: grouped ? 80 : 40,
             pinnedWidth: 0,
@@ -87,7 +92,7 @@ function setup(
     const drag = result.current;
     const start = (x = 40) => drag.down(event(x) as PointerEvent, hit(canvas, x), click);
     const end = () => drag.up(event(278) as PointerEvent);
-    return { start, end, drag, click, onDrop, onPress, unlock, resetPointer, unsubscribe, header };
+    return { start, end, drag, click, onDrop, onPress, unlock, resetPointer, unsubscribe, header, invalidate: () => invalidate?.() };
 }
 
 test("удержание создаёт одно превью, отпускание передаёт место вставки и очищает слои", () => {
@@ -329,4 +334,32 @@ test("при исключении из unlock удаляет все слои и 
     expect(end).toThrow("Сбой разблокировки");
     expect(document.querySelector(dragSelector)).toBeNull();
     expect(drag.move(event(250))).toBe(false);
+});
+
+test("ошибка отложенной отрисовки отменяет перенос и позволяет начать следующий", () => {
+    vi.spyOn(previewRenderer, "drawHeaderPreview")
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => {
+            throw new Error("Сбой обновления");
+        })
+        .mockImplementation(() => undefined);
+    const { start, drag, end, resetPointer, unsubscribe, invalidate, unlock, onDrop, click } =
+        setup(undefined, lastLeaf, true);
+    start();
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    invalidate();
+    expect(() => vi.advanceTimersByTime(20)).toThrow("Сбой обновления");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(resetPointer).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(drag.move(event(250))).toBe(false);
+    expect(end()).toBe(true);
+    expect(click).not.toHaveBeenCalled();
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(start()).toBe(true);
+    drag.move(event(220));
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    end();
 });
