@@ -54,6 +54,24 @@ describe("data-editor", () => {
         expect(spy).toBeCalledWith({ icon: "headerCode", title: "B", width: 160 }, 200, 1, 200);
     });
 
+    test("не запускает автоподбор после перетаскивания в интервале двойного клика", async () => {
+        const resize = vi.fn();
+        vi.useFakeTimers();
+        render(<EventedDataEditor {...basicProps} onColumnResize={resize} />, { wrapper: Context });
+        prep();
+        const canvas = screen.getByTestId("data-grid-canvas");
+
+        fireEvent.pointerDown(canvas, { clientX: 310, clientY: 16 });
+        fireEvent.pointerMove(canvas, { clientX: 350, clientY: 16, buttons: 1 });
+        fireEvent.pointerUp(canvas, { clientX: 350, clientY: 16 });
+
+        expect(resize).toHaveBeenCalled();
+        const callsAfterDrag = resize.mock.calls.length;
+        fireEvent.pointerDown(canvas, { clientX: 350, clientY: 16 });
+        fireEvent.pointerUp(canvas, { clientX: 350, clientY: 16 });
+        expect(resize.mock.calls.length).toBe(callsAfterDrag);
+    });
+
     test("Auto Resize Column", async () => {
         const spy = vi.fn();
         vi.useFakeTimers();

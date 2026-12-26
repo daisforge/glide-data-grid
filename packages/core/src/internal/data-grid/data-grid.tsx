@@ -1516,12 +1516,16 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
 
     const downTime = React.useRef(0);
     const downPosition = React.useRef<Item | undefined>(undefined);
+    const pointerDownPixel = React.useRef<readonly [number, number] | undefined>(undefined);
+    const pointerDragged = React.useRef(false);
     const onPointerDown = React.useCallback(
         (ev: PointerEvent) => {
             const canvas = ref.current;
             const eventTarget = eventTargetRef?.current;
             if (canvas === null || (ev.target !== canvas && ev.target !== eventTarget)) return;
             mouseDown.current = true;
+            pointerDragged.current = false;
+            pointerDownPixel.current = [ev.clientX, ev.clientY];
             clearResizeHover();
 
             const clientX = ev.clientX;
@@ -1582,10 +1586,12 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
 
     const onPointerUp = React.useCallback(
         (ev: PointerEvent) => {
-            const lastUpTimeValue = lastUpTime.current;
-            lastUpTime.current = Date.now();
+            const lastUpTimeValue = pointerDragged.current ? 0 : lastUpTime.current;
+            lastUpTime.current = pointerDragged.current ? 0 : Date.now();
             const canvas = ref.current;
             mouseDown.current = false;
+            pointerDownPixel.current = undefined;
+            pointerDragged.current = false;
             if (onMouseUp === undefined || canvas === null) return;
             const eventTarget = eventTargetRef?.current;
 
@@ -1755,6 +1761,11 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
             const isIndirect = ev.target !== canvas && ev.target !== eventTarget;
 
             const args = getMouseArgsForPosition(canvas, ev.clientX, ev.clientY, ev);
+            if (mouseDown.current && pointerDownPixel.current !== undefined) {
+                const dx = ev.clientX - pointerDownPixel.current[0];
+                const dy = ev.clientY - pointerDownPixel.current[1];
+                if (dx * dx + dy * dy > 9) pointerDragged.current = true;
+            }
             if (args.kind !== "out-of-bounds" && isIndirect && !mouseDown.current && !args.isTouch) {
                 // we are obscured by something else, so we want to not register events if we are not doing anything
                 // important already

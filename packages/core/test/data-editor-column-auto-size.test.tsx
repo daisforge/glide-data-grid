@@ -76,25 +76,28 @@ describe("data-editor: autoSizeColumnScope", () => {
     afterEach(standardAfterEach);
 
     test.each([
+        [undefined, false], [undefined, true],
         ["visible", false], ["all", false], ["visible", true], ["all", true],
         ["visible", "overlay"], ["all", "overlay"],
-    ] as const)("%s, диапазон=%s: двойной клик подбирает собственную ширину каждого выбранного столбца", async (scope, rangeSelection) => {
+        ["visible", "empty"], ["all", "outside"],
+    ] as const)("%s, выделение=%s: массовый автоподбор включается только явно", async (scope, selectionKind) => {
         vi.useFakeTimers();
         const onColumnResize = vi.fn();
         render(
             <EventedDataEditor
                 {...basicProps}
-                rows={100}
-                autoSizeColumnSelection={rangeSelection === "overlay" ? [0, 2] : undefined}
-                gridSelection={rangeSelection === "overlay" ? {
+                rows={3}
+                autoSizeColumnSelection={selectionKind === "overlay" ? [0, 2]
+                    : selectionKind === "empty" ? [] : selectionKind === "outside" ? [1, 2] : undefined}
+                gridSelection={typeof selectionKind === "string" ? {
                     columns: CompactSelection.empty(), rows: CompactSelection.empty(),
-                } : rangeSelection ? {
+                } : selectionKind ? {
                     columns: CompactSelection.empty(),
                     rows: CompactSelection.empty(),
                     current: {
                         cell: [0, 0],
-                        range: { x: 0, y: 0, width: 1, height: 100 },
-                        rangeStack: [{ x: 2, y: 0, width: 1, height: 100 }],
+                        range: { x: 0, y: 0, width: 2, height: 3 },
+                        rangeStack: [],
                     },
                 } : { columns: CompactSelection.fromArray([0, 2]), rows: CompactSelection.empty() }}
                 autoSizeColumnScope={scope}
@@ -112,8 +115,10 @@ describe("data-editor: autoSizeColumnScope", () => {
             clickAt(canvas, 150);
             clickAt(canvas, 150);
         });
-        expect(onColumnResize.mock.calls.map(call => call[2])).toEqual([0, 2]);
-        expect(onColumnResize.mock.calls[0][1]).toBeLessThan(onColumnResize.mock.calls[1][1]);
+        expect(onColumnResize.mock.calls.map(call => call[2])).toEqual(selectionKind === "overlay" ? [0, 2] : [0]);
+        if (selectionKind === "overlay") {
+            expect(onColumnResize.mock.calls[0][1]).toBeLessThan(onColumnResize.mock.calls[1][1]);
+        }
     });
 
     test.each([0, 1])("оба двойных клика меняют ширины при первом завершении колонки %s", async first => {
@@ -212,6 +217,42 @@ describe("data-editor: autoSizeColumnScope", () => {
         expect(getCellsForSelection.mock.calls[0][1].aborted).toBe(false);
         await act(async () => finish[0]());
         expect(onColumnResize).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(["visible", "all"] as const)("%s: передаёт в onColumnResize исходный объект колонки", async scope => {
+        vi.useFakeTimers();
+        const column = { id: "a", title: "A", width: 150, minWidth: 200 };
+        const onColumnResize = vi.fn();
+        const ref = React.createRef<DataEditorRef>();
+        render(
+            <EventedDataEditor {...basicProps} ref={ref} columns={[column]} rows={100}
+                autoSizeColumnScope={scope} onColumnResize={onColumnResize} />,
+            { wrapper: Context }
+        );
+        prep(false);
+        await act(async () => ref.current?.remeasureColumns(CompactSelection.fromSingleSelection(0)));
+        expect(onColumnResize).toHaveBeenCalledTimes(1);
+        expect(onColumnResize.mock.calls[0][0]).toBe(column);
+        expect(onColumnResize.mock.calls[0][2]).toBe(0);
+    });
+
+    test("visible: применяет результат по индексу без row marker после его включения", async () => {
+        const pending = createPendingCells();
+        const onColumnResize = vi.fn();
+        const props = { ...basicProps, rows: 100, getCellsForSelection: pending.getCellsForSelection, onColumnResize };
+        vi.useFakeTimers();
+        const { rerender } = render(
+            <EventedDataEditor {...props} rowMarkers="none" />,
+            { wrapper: Context }
+        );
+        prep(false);
+        const canvas = screen.getByTestId(GRID_CANVAS);
+        clickAt(canvas, 150);
+        clickAt(canvas, 150);
+        rerender(<EventedDataEditor {...props} rowMarkers="number" />);
+        await act(async () => pending.finish[0]());
+        expect(onColumnResize).toHaveBeenCalledWith(expect.anything(), expect.any(Number), 0, expect.any(Number));
+        expect(onColumnResize.mock.calls[0][0]).toBe(props.columns[0]);
     });
 
     test("all: двойной клик пересчитывает большую колонку при смене источника и догрузке строк", async () => {

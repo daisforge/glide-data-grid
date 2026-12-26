@@ -688,13 +688,19 @@ export interface DataEditorProps extends Props, Pick<DataGridSearchProps, "image
      * По умолчанию используется `visible`.
      * При группировке используются индексы строк сетки, как при отрисовке.
      * В режиме `all` смена источника или числа строк перезапускает измерение.
+     * Сохраняйте ссылку на используемую функцию получения ячеек стабильной:
+     * новая ссылка при каждом ререндере перезапускает измерение с первой строки.
+     * Это getCellsForSelection, а при getCellsForSelection = true —
+     * getCellContentForAutoSize или, если он не задан, getCellContent.
      * Для изменения данных внутри стабильного источника вызовите `remeasureColumns`.
      * @group Columns
      */
     readonly autoSizeColumnScope?: "visible" | "all";
 
-    /** Дополнительные выбранные столбцы для автоподбора по двойному клику (индексы без row marker).
-     * Позволяет обёрткам хранить выделение отдельно от gridSelection.
+    /** Выбранные столбцы для массового автоподбора по двойному клику (индексы без row marker).
+     * Если граница принадлежит одному из этих столбцов, измеряются все перечисленные столбцы.
+     * Без параметра, при пустом массиве или клике вне набора измеряется только столбец под кликом.
+     * Выделение gridSelection само по себе не включает массовый автоподбор.
      * @group Columns
      */
     readonly autoSizeColumnSelection?: readonly number[];
@@ -1144,9 +1150,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     }, [gridSelectionOuter, rowMarkerOffset]);
     const gridSelection = gridSelectionOuterMangled ?? gridSelectionInner;
 
-    const abortControllerRef = React.useRef<AbortController | undefined>(
-        undefined
-    ) as React.MutableRefObject<AbortController>;
+    const abortControllerRef = React.useRef<AbortController | undefined>(undefined) as React.MutableRefObject<AbortController>;
     if (abortControllerRef.current === undefined) abortControllerRef.current = new AbortController();
 
     React.useEffect(() => () => abortControllerRef?.current.abort(), []);
@@ -1210,6 +1214,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         },
         [onGridSelectionChange, getCellsForSelection, rowMarkerOffset, spanRangeBehavior]
     );
+
 
     const onColumnResize = whenDefined(
         onColumnResizeIn,
@@ -1500,9 +1505,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             });
         }
 
-        const opacity = Number.isFinite(activeSelectionRangeOutlineOpacity)
-            ? clamp(activeSelectionRangeOutlineOpacity, 0, 1)
-            : 1;
+        const opacity = Number.isFinite(activeSelectionRangeOutlineOpacity) ? clamp(activeSelectionRangeOutlineOpacity, 0, 1) : 1;
         if (highlightRange !== undefined && opacity > 0) {
             regions.push({
                 color: withAlpha(mergedTheme.accentColor, opacity),
@@ -2460,14 +2463,11 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
     // верхнюю-левую ячейку блока (как в Excel). Клик мышью память сбрасывает.
     const arrowLaneRef = React.useRef<{ row?: number; col?: number }>({});
     const touchDownArgs = React.useRef(visibleRegion);
-    const mouseDownData = React.useRef<
-        | {
-              time: number;
-              button: number;
-              location: Item;
-          }
-        | undefined
-    >(undefined);
+    const mouseDownData = React.useRef<{
+        time: number;
+        button: number;
+        location: Item;
+    } | undefined>(undefined);
     const onMouseDown = React.useCallback(
         (args: GridMouseEventArgs) => {
             isPrevented.current = false;
@@ -2488,7 +2488,10 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             // на полосе. В колоночной зоне полоса может стоять там, где нет resize-грани
             // (край таблицы, колонка с выключенным ресайзом), поэтому ранний return по
             // isEdge ниже её не покрывает, поэтому подавляем выделение явно.
-            if ((args.kind === groupHeaderKind || args.kind === "header") && args.hiddenIndicatorCol !== undefined) {
+            if (
+                (args.kind === groupHeaderKind || args.kind === "header") &&
+                args.hiddenIndicatorCol !== undefined
+            ) {
                 return;
             }
 
@@ -2653,8 +2656,8 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
 
     const isPrevented = React.useRef(false);
 
-    const latestAutoSizeTarget = React.useRef({ columns, columnsIn, onColumnResize });
-    latestAutoSizeTarget.current = { columns, columnsIn, onColumnResize };
+    const latestAutoSizeTarget = React.useRef({ columns, columnsIn, onColumnResize: onColumnResizeIn });
+    latestAutoSizeTarget.current = { columns, columnsIn, onColumnResize: onColumnResizeIn };
 
     const normalSizeColumn = React.useCallback(
         async (index: number): Promise<boolean> => {
@@ -2726,8 +2729,11 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 const currentInput = latest.columnsIn[index];
                 const currentWidth =
                     currentInput !== undefined && "width" in currentInput ? currentInput.width : undefined;
-                if (target?.id === inputCol.id && currentWidth === inputWidth) {
-                    latest.onColumnResize?.(target, measured.width, col, measured.width);
+                if (currentInput !== undefined && target?.id === inputCol.id && currentWidth === inputWidth) {
+                    // `index` is the column index without the row marker. Use
+                    // the original external callback because the adapted
+                    // callback applies the current row-marker offset again.
+                    latest.onColumnResize?.(currentInput, measured.width, index, measured.width);
                 }
             } catch (error) {
                 if (!controller.signal.aborted) throw error;
@@ -3048,21 +3054,9 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 } else if (args.isEdge) {
                     if (args.isDoubleClick === true) {
                         const index = col - rowMarkerOffset;
-                        let selectedColumns = gridSelection.columns;
-                        for (const selectedIndex of autoSizeColumnSelection ?? []) {
-                            selectedColumns = selectedColumns.add(selectedIndex + rowMarkerOffset);
-                        }
-                        // TableGlide представляет выбор столбцов диапазонами на всю высоту таблицы.
-                        if (gridSelection.current !== undefined) {
-                            for (const selectedRange of [gridSelection.current.range, ...gridSelection.current.rangeStack]) {
-                                if (selectedRange.y === 0 && selectedRange.height === rows) {
-                                    selectedColumns = selectedColumns.add([selectedRange.x, selectedRange.x + selectedRange.width]);
-                                }
-                            }
-                        }
                         remeasureColumns(
-                            selectedColumns.hasIndex(col)
-                                ? selectedColumns.offset(-rowMarkerOffset)
+                            autoSizeColumnSelection?.includes(index) === true
+                                ? CompactSelection.fromArray(autoSizeColumnSelection)
                                 : CompactSelection.fromSingleSelection(index)
                         );
                     }
@@ -3123,7 +3117,6 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             onHiddenColumnsIndicatorClicked,
             remeasureColumns,
             autoSizeColumnSelection,
-            rows,
             handleGroupHeaderSelection,
         ]
     );
@@ -3398,12 +3391,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                     const snapped =
                         rect === undefined
                             ? rect
-                            : expandRectToSpans(
-                                  rect,
-                                  getCellsForSelection,
-                                  rowMarkerOffset,
-                                  abortControllerRef.current
-                              );
+                            : expandRectToSpans(rect, getCellsForSelection, rowMarkerOffset, abortControllerRef.current);
                     setFillHighlightRegion(snapped);
                 } else {
                     const startedFromLastStickyRow = showTrailingBlankRow && selectedRow === rows;
@@ -4199,7 +4187,10 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
             // фокус всегда стоял на origin и следующий шаг стрелкой был корректным.
             if (arrowStep !== undefined) {
                 const inBounds =
-                    row >= 0 && row < rows && col >= rowMarkerOffset && col <= columns.length - 1 + rowMarkerOffset;
+                    row >= 0 &&
+                    row < rows &&
+                    col >= rowMarkerOffset &&
+                    col <= columns.length - 1 + rowMarkerOffset;
                 if (inBounds) {
                     const landed = getMangledCellContent([col, row]);
                     [col, row] = getSpanOrigin(landed, col, row);
