@@ -749,14 +749,17 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
             canvas: HTMLCanvasElement,
             posX: number,
             posY: number,
-            ev?: PointerEvent | MouseEvent | TouchEvent
+            ev?: PointerEvent | MouseEvent | TouchEvent,
+            mode: "pointer" | "header-drag" = "pointer"
         ): GridMouseEventArgs => {
             const rect = canvas.getBoundingClientRect();
             const scale = rect.width / width;
             const x = (posX - rect.left) / scale;
             const y = (posY - rect.top) / scale;
             const edgeDetectionBuffer = 5;
+            // При переносе край принадлежит ячейке под указателем, даже в зоне ресайза соседа.
             const isResizeEdge = (index: number) =>
+                mode === "pointer" &&
                 index >= (lockColumns ?? (firstColAccessible ? 0 : 1)) &&
                 isResizableColumn(mappedColumns[index], minColumnWidth, maxColumnWidth);
 
@@ -1121,10 +1124,12 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
     React.useLayoutEffect(clearResizeHover, [clearResizeHover, cellXOffset, translateX]);
 
     // Берём актуальный hit-test, но смена данных и выделения сама по себе не требует замеров DOM.
+    const boundsRef = React.useRef(getBoundsForItem);
     const hitTestRef = React.useRef(getMouseArgsForPosition);
     React.useLayoutEffect(() => {
         hitTestRef.current = getMouseArgsForPosition;
-    }, [getMouseArgsForPosition]);
+        boundsRef.current = getBoundsForItem;
+    }, [getMouseArgsForPosition, getBoundsForItem]);
     React.useLayoutEffect(() => {
         const pointer = resizeHoverPointer.current;
         const canvas = ref.current;
@@ -1539,7 +1544,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         canvas: ref.current,
         header: overlayRef.current,
         scroller: eventTargetRef?.current ?? null,
-        hit: getMouseArgsForPosition,
+        hit: (canvas, x, y) => getMouseArgsForPosition(canvas, x, y, undefined, "header-drag"),
         bounds: getBoundsForItem,
         columns: mappedColumns,
         visibleColumns: columnLayout.effectiveCols,
@@ -1914,7 +1919,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
                         columns: mappedColumns.flatMap((column, index) =>
                             column.sticky || column.id === undefined ? [] : [{ key: column.id, index }]
                         ),
-                        bounds: (index, row) => getBoundsForItem(canvas, index, row),
+                        bounds: (index, row) => boundsRef.current(canvas, index, row),
                     });
                 }
                 return;

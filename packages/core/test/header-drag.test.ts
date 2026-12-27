@@ -12,8 +12,9 @@ afterEach(() => {
 });
 
 const bounds = (_canvas: HTMLCanvasElement, col: number) => ({ x: col * 100, y: 0, width: 101, height: 40 });
-const event = (clientX: number) =>
-    Object.assign(new MouseEvent("pointermove", { clientX, clientY: 10 }), { pointerType: "mouse", pointerId: 1 });
+const event = (clientX: number, buttons = 1, clientY = 10) =>
+    Object.assign(new MouseEvent("pointermove", { clientX, clientY, buttons }), { pointerType: "mouse", pointerId: 1 });
+const sourceSelector = "[data-header-drag=source]";
 const indicatorSelector = "[data-header-drag=indicator]";
 const previewSelector = "[data-header-drag=preview]";
 const dragSelector = "[data-header-drag]";
@@ -71,8 +72,9 @@ function setup(
         onPress,
     };
     const measured = vi.fn((_el: HTMLCanvasElement, col: number, _row: number) => bounds(canvas, col));
-    const columns = keys.map(id => ({ id, sticky: false, group: grouped ? "G" : undefined }));
-    const layoutOptions: { visibleColumns?: { sourceIndex: number }[] } = {};
+    const columns = keys.map(id => ({ id, sticky: false, spanGroupHeader: false, group: grouped ? "G" : undefined }));
+    const layoutOptions: { headerHeight?: number; frame?: DrawGridArg; visibleColumns?: { sourceIndex: number }[] } =
+        {};
     const { result, rerender } = renderHook(() =>
         useHeaderDrag(() => ({
             canvas,
@@ -117,6 +119,7 @@ function setup(
         resetPointer,
         unsubscribe,
         header,
+        canvas,
         invalidate: () => invalidate?.(),
     };
 }
@@ -218,7 +221,7 @@ test("подсветка строки не расширяет снимок, ве
     start();
     drag.move(event(220));
     vi.advanceTimersByTime(20);
-    const shade = document.querySelector<HTMLElement>("[data-header-drag=source]");
+    const shade = document.querySelector<HTMLElement>(sourceSelector);
     const line = document.querySelector<HTMLElement>(indicatorSelector);
     expect(shade?.style.backgroundClip).toBe("content-box");
     expect(shade?.style.paddingLeft).toBe("1px");
@@ -483,7 +486,7 @@ test("смежные области одного уровня не открыв�
     start();
     drag.move(event(220));
     vi.advanceTimersByTime(20);
-    const masks = document.querySelectorAll<HTMLElement>("[data-header-drag=source]");
+    const masks = document.querySelectorAll<HTMLElement>(sourceSelector);
     expect(masks).toHaveLength(1);
     expect(masks[0].style.clipPath).toContain("M1 1H300V40H1Z");
     end();
@@ -681,4 +684,128 @@ test("при сужении окна превью помещается в дос
         window.innerWidth = previous;
         end();
     }
+});
+
+test("отмена из обработчика внешней цели не создаёт подпись после очистки", () => {
+    const drop = vi.fn();
+    const { start, drag, unlock, end } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: (_hit, _candidate, area) => {
+            if (area?.kind !== "outside") return null;
+            window.dispatchEvent(new Event("blur"));
+            return { outside: true, label: "Скрыть", drop };
+        },
+    }));
+    start();
+    drag.move(event(320));
+    vi.advanceTimersByTime(20);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(drag.active()).toBe(false);
+    expect(end()).toBe(true);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(drop).not.toHaveBeenCalled();
+});
+
+test("перевод фокуса из сетки в поле отменяет жест до отпускания", () => {
+    const { canvas, start, drag, end, onDrop, unlock } = setup();
+    const input = document.createElement("input");
+    document.body.append(input);
+    canvas.tabIndex = 0;
+    canvas.focus();
+    start();
+    drag.move(event(220));
+    input.focus();
+    expect(drag.active()).toBe(false);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(end()).toBe(true);
+    expect(unlock).toHaveBeenCalledOnce();
+    expect(onDrop).not.toHaveBeenCalled();
+});
+
+test.each(["move", "down"])("после пропуска pointerup событие %s не применяет старое действие", kind => {
+    const drop = vi.fn();
+    const { start, drag, scroller, unlock } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => ({ outside: true, label: "Скрыть", drop }),
+    }));
+    scroller.setPointerCapture = vi.fn();
+    scroller.hasPointerCapture = vi.fn(() => true);
+    scroller.releasePointerCapture = vi.fn();
+    start();
+    drag.move(event(220));
+    if (kind === "move") drag.move(event(340, 0));
+    const input = document.createElement("input");
+    document.body.append(input);
+    for (const type of ["pointerdown", "pointerup"]) {
+        input.dispatchEvent(Object.assign(new MouseEvent(type, { clientX: 340, bubbles: true }), { pointerId: 1 }));
+    }
+    expect(drop).not.toHaveBeenCalled();
+    expect(drag.active()).toBe(false);
+    expect(unlock).toHaveBeenCalledOnce();
+    expect(scroller.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(scroller.releasePointerCapture).toHaveBeenCalledWith(1);
+});
+
+test("над обрезанной частью прокрученной шапки нет цели вставки или автопрокрутки", () => {
+    const drop = vi.fn();
+    const resolve = vi.fn((_hit, _candidate, area) =>
+        area?.kind === "header" ? { side: "after" as const, drop } : null
+    );
+    const { drag, scroller, start, canvas } = setup(undefined, () => ({ leafKeys: ["a"], resolve }));
+    start();
+    drag.move(event(296));
+    canvas.getBoundingClientRect = () => new DOMRect(0, 60, 300, 240);
+    scroller.getBoundingClientRect = () => new DOMRect(0, 100, 300, 200);
+    Object.defineProperties(scroller, { scrollWidth: { value: 600 }, clientWidth: { value: 300 } });
+    drag.move(event(296, 1, 90));
+    vi.advanceTimersByTime(35);
+    drag.up(event(296, 0, 90) as PointerEvent);
+    expect(resolve).toHaveBeenLastCalledWith(undefined, undefined, { kind: "outside", edges: [] });
+    expect(scroller.scrollLeft).toBe(0);
+    expect(drop).not.toHaveBeenCalled();
+});
+
+test.each([0, 1])("слитый лист %i в связке не обрезается и не захватывает чужую группу", full => {
+    const { columns, header, measured, layoutOptions, start, drag, end } = setup(undefined, () => ({
+        leafKeys: ["a", "b"],
+        resolve: () => null,
+    }));
+    columns[full].spanGroupHeader = true;
+    header.width = 300;
+    header.height = 81;
+    header.getBoundingClientRect = () => new DOMRect(0, 0, 300, 81);
+    layoutOptions.headerHeight = 80;
+    measured.mockImplementation((canvas, col) => ({
+        ...bounds(canvas, col),
+        y: col === full ? 0 : 40,
+        height: col === full ? 80 : 40,
+    }));
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    const preview = document.querySelector<HTMLCanvasElement>(previewSelector);
+    expect(preview?.height).toBe(68);
+    const ctx = preview?.getContext("2d");
+    expect(ctx?.rect).toHaveBeenCalledWith(full * 85, 0, 85, 68);
+    expect(ctx?.rect).toHaveBeenCalledWith((1 - full) * 85, 34, 85, 34);
+    const mask = document.querySelector<HTMLElement>(sourceSelector);
+    expect(mask?.style.clipPath).toContain(`M${full * 100 + 1} 1H${full * 100 + 100}V40`);
+    end();
+});
+
+test("для высоты исходной группы кадр не измеряет ширину всех её листьев", () => {
+    const { start, measured, layoutOptions, drag, end } = setup(undefined, undefined, true);
+    // В этой проверке кадр задаёт только высоты и регионы групп.
+    layoutOptions.frame = {
+        theme: {},
+        headerGroups: { levels: 1, regions: [] },
+        groupHeaderHeight: 40,
+        headerHeight: 40,
+    } as unknown as DrawGridArg;
+    start();
+    drag.move(event(250));
+    measured.mockClear();
+    vi.advanceTimersByTime(20);
+    expect(measured.mock.calls.filter(call => call[2] === -2)).toHaveLength(0);
+    end();
 });

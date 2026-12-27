@@ -17,8 +17,21 @@ export interface DragLine {
     readonly span?: "cell" | "table" | "header" | "branch" | HeaderRegion;
 }
 
-export function dragArea(rect: DOMRect, header: number, x: number, y: number, scale: number): DragArea {
-    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return { kind: "outside", edges: [] };
+// При unstickyHeader часть canvas может находиться под верхней панелью.
+export function insideViewport(rect: DOMRect, x: number, y: number, scroller?: DOMRect) {
+    const contains = (box: DOMRect) => x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+    return contains(rect) && (!scroller || scroller.width === 0 || scroller.height === 0 || contains(scroller));
+}
+
+export function dragArea(
+    rect: DOMRect,
+    header: number,
+    x: number,
+    y: number,
+    scale: number,
+    scroller?: DOMRect
+): DragArea {
+    if (!insideViewport(rect, x, y, scroller)) return { kind: "outside", edges: [] };
     if (y >= rect.top + header * scale) return { kind: "body", edges: [] };
     const edges: Edge[] = [];
     const band = 12 * scale;
@@ -36,7 +49,8 @@ export function geometry(
     rect: DOMRect,
     scale: number,
     header: number,
-    pinned: number
+    pinned: number,
+    rowBounds: (col: number, row: number) => Pick<Rectangle, "y" | "height"> | undefined = bounds
 ) {
     const width = rect.width / scale;
     function region(part: HeaderRegion, forMask = false) {
@@ -51,8 +65,8 @@ export function geometry(
         // Для маски вне окна не обходим всю группу ради высоты. У линии
         // опора может быть за краем окна, а её протяжённость — видимой.
         if (forMask && (x >= width || edge <= pinned)) return;
-        const top = bounds(first, part.row);
-        const bottom = bounds(last, part.endRow ?? part.row);
+        const top = rowBounds(first, part.row);
+        const bottom = rowBounds(last, part.endRow ?? part.row);
         if (!top || !bottom) return;
         return {
             x,

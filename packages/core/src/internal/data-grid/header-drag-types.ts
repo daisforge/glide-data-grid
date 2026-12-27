@@ -44,7 +44,7 @@ export interface Layout {
     scroller: HTMLDivElement | null;
     hit: (canvas: HTMLCanvasElement, x: number, y: number) => GridMouseEventArgs;
     bounds: (canvas: HTMLCanvasElement, col: number, row: number) => Rectangle | undefined;
-    columns: readonly { id?: string; sticky: boolean; group?: string | readonly string[] }[];
+    columns: readonly { id?: string; sticky: boolean; spanGroupHeader?: boolean; group?: string | readonly string[] }[];
     visibleColumns?: readonly { sourceIndex: number }[];
     headerHeight: number;
     width: number;

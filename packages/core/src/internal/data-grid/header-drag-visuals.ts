@@ -3,7 +3,7 @@ import type { GridMouseEventArgs } from "./event-args.js";
 import { dragArea, geometry, maskInset, maskPath } from "./header-drag-geometry.js";
 import { mountPreview, snapshot } from "./header-drag-preview.js";
 import type { DragPlan, HeaderPoint, Hit, Layout } from "./header-drag-types.js";
-import { isGroupEqual } from "./render/data-grid-lib.js";
+import { groupRowBounds, isGroupEqual } from "./render/data-grid-lib.js";
 
 export function readHeader(layout: Layout, args: GridMouseEventArgs): Hit | undefined {
     if (args.kind !== "header" && args.kind !== "group-header") return;
@@ -63,6 +63,30 @@ function previewOffset(pointer: number, extent: number, viewport: number) {
     return Math.max(0, Math.min(viewport - extent, offset));
 }
 
+// Соседние листья могут начинаться на разных уровнях шапки.
+// Разбиваем полосу один раз, до обработки кадров.
+function splitLeafMask(
+    mask: NonNullable<DragPlan["dimmed"]>[number],
+    indices: ReadonlyMap<string, number>,
+    columns: Layout["columns"]
+) {
+    const first = indices.get(mask.first);
+    const last = indices.get(mask.last);
+    if (mask.row !== -1 || first === undefined || last === undefined || first >= last) return [mask];
+    const parts = [];
+    let start = mask.first;
+    for (let i = first + 1; i <= last; i++) {
+        const prev = columns[i - 1];
+        const next = columns[i];
+        if ((prev.spanGroupHeader === true) === (next.spanGroupHeader === true)) continue;
+        if (prev.id === undefined || next.id === undefined) continue;
+        parts.push({ ...mask, first: start, last: prev.id });
+        start = next.id;
+    }
+    parts.push({ ...mask, first: start });
+    return parts;
+}
+
 export function startVisuals(
     layout: Layout,
     source: Hit,
@@ -104,6 +128,7 @@ export function startVisuals(
             first,
             last,
             bounds,
+            row,
             count: plan?.headerOnly === true ? 0 : (plan?.leafKeys.length ?? range.last - range.first + 1),
         },
         abort,
@@ -114,7 +139,7 @@ export function startVisuals(
     const doc = canvas.ownerDocument;
     const cursor = scroller.style.cursor;
     let action: HTMLElement | undefined;
-    const masks =
+    const regions: NonNullable<DragPlan["dimmed"]> =
         plan?.dimmed ??
         ranges.map(part => ({
             first: layout.columns[part.first].id ?? "",
@@ -122,6 +147,7 @@ export function startVisuals(
             row: plan?.previewKeys ? source.row : row,
             scope: plan?.headerOnly === true ? "level" : "columns",
         }));
+    const masks = regions.flatMap(mask => splitLeafMask(mask, indices, layout.columns));
     const shade = doc.createElement("div");
     const line = doc.createElement("div");
     for (const layer of [shade, line]) {
@@ -136,7 +162,9 @@ export function startVisuals(
     line.dataset.headerDrag = "indicator";
     line.style.background = layout.accent;
     line.style.width = "2px";
+    let disposed = false;
     const dispose = () => {
+        disposed = true;
         scroller.style.cursor = cursor;
         action?.remove();
         shade.remove();
@@ -193,7 +221,6 @@ export function startVisuals(
             const rect = canvas.getBoundingClientRect();
             const scale = rect.width / current.width;
             scroller.style.cursor = "grabbing";
-            const top = current.bounds(canvas, source.col, source.row);
             if (scale <= 0) return;
             // Границы живут один кадр. Прокрутка и масштаб могут измениться к следующему.
             const measured = new Map<number, Rectangle | undefined>();
@@ -202,7 +229,19 @@ export function startVisuals(
                 if (!measured.has(key)) measured.set(key, current.bounds(owner, col, level));
                 return measured.get(key);
             }
-            const geo = geometry(indices, boundsAt, rect, scale, current.headerHeight, current.pinnedWidth);
+            function rowBounds(col: number, level: number) {
+                const frame = current.frame;
+                if (level >= -1 || !frame?.headerGroups) return boundsAt(col, level);
+                const { y: offset, height } = groupRowBounds(
+                    col,
+                    -2 - level,
+                    frame.groupHeaderHeight,
+                    current.headerHeight - frame.headerHeight,
+                    frame.headerGroups.regions
+                );
+                return { y: rect.top + offset * scale, height: height * scale };
+            }
+            const geo = geometry(indices, boundsAt, rect, scale, current.headerHeight, current.pinnedWidth, rowBounds);
             // Один слой для объединения масок. Пересечения сохраняют ту же прозрачность.
             // Не измеряем тысячи разрозненных участков за пределами окна.
             let firstVisible = Number.POSITIVE_INFINITY;
@@ -266,13 +305,15 @@ export function startVisuals(
             preview.style.transform = `translate(${px}px,${py}px) scale(${fit})`;
             line.style.display = "none";
             if (!moved) return;
-            const area = dragArea(rect, current.headerHeight, x, y, scale);
+            const area = dragArea(rect, current.headerHeight, x, y, scale, scroller.getBoundingClientRect());
             if (area.kind !== "header") {
                 const outside = area.kind === "outside" ? plan?.resolve(undefined, undefined, area) : undefined;
+                if (disposed) return;
                 showAction(outside?.label, px, py, ph * fit);
                 return outside?.outside === true || outside?.rejected === true ? outside.drop : undefined;
             }
             showAction(undefined, px, py, ph * fit);
+            const top = rowBounds(source.col, source.row);
             if (!top) return;
             // Стандартный кандидат остаётся на уровне захвата, даже если мышь пересекла ряд.
             const hitY = source.row === -1 ? rect.top + (current.headerHeight - 1) * scale : top.y + scale;
@@ -283,7 +324,7 @@ export function startVisuals(
                 candidate && point(current, candidate, x, hitY),
                 area
             );
-            if (plan && !decision) return;
+            if (disposed || (plan && !decision)) return;
             if (decision?.rejected === true) return decision.drop;
             if (decision?.line) {
                 const box = geo.line(decision.line);

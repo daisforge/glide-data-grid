@@ -1,5 +1,6 @@
 import * as React from "react";
 import type { GridMouseEventArgs } from "./event-args.js";
+import { insideViewport } from "./header-drag-geometry.js";
 import type { Layout } from "./header-drag-types.js";
 import { point, readHeader, span, startVisuals } from "./header-drag-visuals.js";
 import { isGroupEqual } from "./render/data-grid-lib.js";
@@ -82,12 +83,15 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     window.cancelAnimationFrame(frame);
                     window.removeEventListener("keydown", keydown, true);
                     window.removeEventListener("blur", abort);
+                    canvas.removeEventListener("blur", abort);
+                    window.removeEventListener("pointerdown", cancelPointer, true);
                     window.removeEventListener("pointerup", captureUp, true);
                     window.removeEventListener("contextmenu", blockMenu, true);
                     window.removeEventListener("pointercancel", cancelPointer, true);
                     window.removeEventListener("lostpointercapture", cancelPointer, true);
                     window.removeEventListener("scroll", schedule, true);
                     window.removeEventListener("resize", schedule);
+                    if (scroller.hasPointerCapture?.(ev.pointerId)) scroller.releasePointerCapture(ev.pointerId);
                     const active = visual;
                     visual = undefined;
                     try {
@@ -152,11 +156,16 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         abort();
                         throw error;
                     }
-                    if (!moved || current.config?.autoScroll === false || scroller.scrollWidth <= scroller.clientWidth)
+                    if (
+                        cancelled ||
+                        !moved ||
+                        current.config?.autoScroll === false ||
+                        scroller.scrollWidth <= scroller.clientWidth
+                    )
                         return;
                     const rect = canvas.getBoundingClientRect();
                     const left = rect.left + (current.pinnedWidth * rect.width) / current.width;
-                    if (y < rect.top || y > rect.bottom || x < left || x > rect.right) return;
+                    if (x < left || !insideViewport(rect, x, y, scroller.getBoundingClientRect())) return;
                     const edge = Math.min(32, (rect.right - left) / 3);
                     const depth = 1 - Math.min(x - left, rect.right - x) / edge;
                     if (depth <= 0) return;
@@ -193,6 +202,15 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     if (cancelled) return layers?.dispose();
                     if (!layers) return abort();
                     visual = layers;
+                    // Захватываем указатель только при старте переноса. Короткий клик
+                    // должен дойти до исходной цели обычным путём.
+                    try {
+                        scroller.setPointerCapture?.(ev.pointerId);
+                    } catch (error) {
+                        // Между нажатием и отложенным стартом указатель мог исчезнуть.
+                        if (error instanceof DOMException && error.name === "NotFoundError") return abort();
+                        throw error;
+                    }
                     current.config.onStart?.();
                     schedule();
                 };
@@ -207,6 +225,8 @@ export function useHeaderDrag(getLayout: () => Layout) {
                 let timer = window.setTimeout(start, config.startDelayMs ?? 200);
                 window.addEventListener("keydown", keydown, true);
                 window.addEventListener("blur", abort);
+                canvas.addEventListener("blur", abort);
+                window.addEventListener("pointerdown", cancelPointer, true);
                 window.addEventListener("pointerup", captureUp, true);
                 window.addEventListener("contextmenu", blockMenu, true);
                 window.addEventListener("pointercancel", cancelPointer, true);
@@ -226,6 +246,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                                         (column, i) =>
                                             column.id !== layout.columns[i].id ||
                                             column.sticky !== layout.columns[i].sticky ||
+                                            column.spanGroupHeader !== layout.columns[i].spanGroupHeader ||
                                             !isGroupEqual(column.group, layout.columns[i].group)
                                     )))
                         )
@@ -235,6 +256,8 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     move(event) {
                         if (pointerReleased) return;
                         if ("pointerId" in event && event.pointerId !== ev.pointerId) return;
+                        // Браузер мог отправить pointerup за пределами окна.
+                        if ((event.buttons & 1) === 0) return abort();
                         x = event.clientX;
                         y = event.clientY;
                         moved ||= displaced(event);

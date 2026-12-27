@@ -16,7 +16,7 @@ export function snapshot(
     source: Hit,
     config: HeaderDrag,
     layout: Layout,
-    range: { first: number; last: number; bounds: Rectangle; count: number },
+    range: { first: number; last: number; bounds: Rectangle; row: number; count: number },
     abort: () => void,
     selected?: readonly number[]
 ) {
@@ -37,9 +37,21 @@ export function snapshot(
     // Размер определяет выбранное превью, а счётчик отражает состав переноса.
     // Рисуем только исходную ячейку, сохраняя её ручку и пользовательский рендерер.
     const compact = previewCount > 1 && (fullWidth * minPreviewScale > available || previewCount > 64);
+    // В связке обычного и слитого листьев сохраняем форму шапки. Замеряем
+    // только небольшое превью, большая группа уже перешла в компактный режим.
+    const leaves: Rectangle[] = [];
+    if (!compact && range.row === -1 && previewCount > 1) {
+        for (let i = 0; i < previewCount; i++) {
+            const leaf = layout.bounds(header, selected?.[i] ?? range.first + i, -1);
+            if (!leaf) return;
+            leaves.push(leaf);
+        }
+    }
+    const mixed = leaves.some(leaf => leaf.y !== first.y);
     const bounds = compact ? source.bounds : range.bounds;
-    const top = (bounds.y - rect.top) / zoom;
-    const height = compact || config.preview === "header" ? bounds.height / zoom : layout.headerHeight - top;
+    const top = mixed ? 0 : (bounds.y - rect.top) / zoom;
+    const height =
+        !mixed && (compact || config.preview === "header") ? bounds.height / zoom : layout.headerHeight - top;
     if (fullWidth <= 0 || height <= 0) return;
     const image = header.ownerDocument.createElement("canvas");
     const ctx = image.getContext("2d");
@@ -69,6 +81,18 @@ export function snapshot(
     image.width = Math.max(1, Math.ceil(width * scale * Math.min(dx, 2)));
     image.height = Math.max(1, Math.ceil(imageHeight * Math.min(dy, 2)));
 
+    if (mixed) {
+        const sx = image.width / width;
+        const sy = image.height / height;
+        let left = 0;
+        ctx.beginPath();
+        for (const leaf of leaves) {
+            const leafWidth = leaf.width / zoom - 1;
+            ctx.rect(left * sx, ((leaf.y - rect.top) / zoom) * sy, leafWidth * sx, (leaf.height / zoom) * sy);
+            left += leafWidth;
+        }
+        ctx.clip();
+    }
     let refresh = 0;
     let disposed = false;
     let unsubscribe: (() => void) | undefined;

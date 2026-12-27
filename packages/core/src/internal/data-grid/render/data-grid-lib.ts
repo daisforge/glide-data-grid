@@ -1060,6 +1060,24 @@ export function roundedPoly(ctx: CanvasRenderingContext2D, points: Point[], radi
     ctx.closePath();
 }
 
+// Для вертикальных границ маски и индикатора не нужно искать оба края
+// группы по горизонтали. Расчёт rowspan общий с hit-test и обычными bounds.
+export function groupRowBounds(
+    col: number,
+    level: number,
+    groupHeaderHeight: number | readonly number[],
+    total: number,
+    regions?: readonly SpannedGroupRegionCols[]
+) {
+    const heights = typeof groupHeaderHeight === "number" ? [groupHeaderHeight] : groupHeaderHeight;
+    const region = regions && findSpannedGroupRegion(regions, col, level);
+    const spanLevel = region?.level ?? level;
+    let y = 0;
+    for (let i = 0; i < spanLevel && i < heights.length; i++) y += heights[i] ?? heights[0] ?? 0;
+    const height = region ? total - y : (heights[level] ?? heights[0] ?? 0);
+    return { spanLevel, y, height };
+}
+
 export function computeBounds(
     col: number,
     row: number,
@@ -1127,29 +1145,15 @@ export function computeBounds(
             result.height = headerHeight;
         }
     } else if (row <= -2) {
-        // Multi-level group headers: -2 is top level, -3 is second level, etc.
-        const level = -2 - row;
-        const heights = Array.isArray(groupHeaderHeight) ? groupHeaderHeight : [groupHeaderHeight];
-        let yOffset = 0;
-        for (let i = 0; i < level && i < heights.length; i++) {
-            yOffset += heights[i] ?? heights[0] ?? 0;
-        }
-        const levelHeight = heights[level] ?? heights[0] ?? 0;
-        result.y = yOffset;
-        result.height = levelHeight;
-
-        // Слитая группа (rowspan): bounds на всю слитую высоту — от верха региона до низа
-        // групп-шапки. x-диапазон расширяем на уровне ВЕРХА региона (spanLevel).
-        const region = spannedGroupRegions && findSpannedGroupRegion(spannedGroupRegions,col,level);
-        const spanLevel = region?.level ?? level;
-        if (region !== undefined) {
-            let yTop = 0;
-            for (let i = 0; i < region.level && i < heights.length; i++) {
-                yTop += heights[i] ?? heights[0] ?? 0;
-            }
-            result.y = yTop;
-            result.height = groupHeights - yTop;
-        }
+        const { y, height: groupHeight, spanLevel } = groupRowBounds(
+            col,
+            -2 - row,
+            groupHeaderHeight,
+            groupHeights,
+            spannedGroupRegions
+        );
+        result.y = y;
+        result.height = groupHeight;
 
         let start = col;
         const group = mappedColumns[col].group;

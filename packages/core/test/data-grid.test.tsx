@@ -176,7 +176,7 @@ describe("data-grid", () => {
         const down = new MouseEvent("pointerdown", { clientX: 60, clientY: 16, bubbles: true });
         fireEvent(scroller, Object.assign(down, { pointerType: "mouse", pointerId: 1 }));
         expect(onPress).toHaveBeenCalledTimes(1);
-        fireEvent.pointerMove(scroller, { clientX: 210, clientY: 16 });
+        fireEvent.pointerMove(scroller, { buttons: 1, clientX: 210, clientY: 16 });
         expect(onStart).toHaveBeenCalledTimes(1);
         for (const clientY of [16, 110]) {
             expect(fireEvent.contextMenu(scroller, { clientX: 210, clientY })).toBe(false);
@@ -210,7 +210,7 @@ describe("data-grid", () => {
         const canvas = screen.getByTestId(dataGridCanvasId);
         const down = new MouseEvent("pointerdown", { clientX: 60, clientY: 16, bubbles: true });
         fireEvent(scroller, Object.assign(down, { pointerType: "mouse", pointerId: 1 }));
-        fireEvent.pointerMove(scroller, { clientX: 210, clientY: 16 });
+        fireEvent.pointerMove(scroller, { buttons: 1, clientX: 210, clientY: 16 });
         for (const key of ["Delete", "Enter", "ArrowDown"]) {
             fireEvent.keyDown(canvas, { key });
             fireEvent.keyUp(canvas, { key });
@@ -227,6 +227,76 @@ describe("data-grid", () => {
         expect(onKeyDown).toHaveBeenCalledTimes(1);
         expect(onKeyUp).toHaveBeenCalledTimes(1);
         scroller.remove();
+    });
+
+    test("Alt+M получает актуальные размеры и после открытия диалога", () => {
+        let bounds: ((index: number, row: number) => { x: number; width: number } | undefined) | undefined;
+        const view = (width: number) => (
+            <DataGrid
+                {...basicProps}
+                columns={basicProps.columns.map((c, i) => ({ ...c, id: c.title, width: i === 0 ? width : c.width }))}
+                experimental={{
+                    headerDrag: {
+                        canDrag: () => true,
+                        onKeyboardMove: input => {
+                            bounds = input.bounds;
+                        },
+                    },
+                }}
+            />
+        );
+        const { rerender } = render(view(150));
+        fireEvent.keyDown(screen.getByTestId(dataGridCanvasId), { altKey: true, code: "KeyM" });
+        expect(bounds?.(1, -1)?.x).toBe(150);
+        rerender(view(125));
+        expect(bounds?.(1, -1)?.x).toBe(125);
+    });
+
+    test("у левого края цели перенос видит текущую колонку, а нажатие по-прежнему меняет ширину предыдущей", () => {
+        const scroller = document.createElement("div");
+        document.body.append(scroller);
+        const onMouseDown = vi.fn();
+        const resolve = vi.fn(() => null);
+        const down = (clientX: number) =>
+            fireEvent(
+                scroller,
+                Object.assign(new MouseEvent("pointerdown", { clientX, clientY: 16, bubbles: true }), {
+                    pointerType: "mouse",
+                    pointerId: 1,
+                })
+            );
+        const up = () =>
+            fireEvent(
+                scroller,
+                Object.assign(new MouseEvent("pointerup", { clientX: 313, clientY: 16, bubbles: true }), {
+                    pointerType: "mouse",
+                    pointerId: 1,
+                })
+            );
+        render(
+            <DataGrid
+                {...basicProps}
+                columns={basicProps.columns.map(c => ({ ...c, id: c.title }))}
+                eventTargetRef={{ current: scroller }}
+                allowResize={true}
+                experimental={{
+                    headerDrag: { canDrag: () => true, resolveDrag: () => ({ leafKeys: ["A"], resolve }) },
+                }}
+                onMouseDown={onMouseDown}
+            />
+        );
+        try {
+            down(313);
+            expect(onMouseDown).toHaveBeenCalledWith(expect.objectContaining({ location: [1, -1], isEdge: true }));
+            up();
+            down(60);
+            fireEvent.pointerMove(scroller, { buttons: 1, clientX: 313, clientY: 16 });
+            up();
+            const target = expect.objectContaining({ key: "C", xRatio: expect.any(Number) });
+            expect(resolve).toHaveBeenCalledWith(target, target, expect.objectContaining({ kind: "header" }));
+        } finally {
+            scroller.remove();
+        }
     });
 
     test("Emits mouse down", () => {
@@ -429,10 +499,18 @@ describe("data-grid", () => {
         const spy = vi.fn();
 
         const groupedColumns = basicProps.columns.map(col => ({ ...col, group: "A" }));
-        // TODO old test 
+        // TODO old test
         //render(<DataGrid {...basicProps} onItemHovered={spy} enableGroups={true} groupHeaderHeight={28} />);
 
-        render(<DataGrid {...basicProps} columns={groupedColumns} onItemHovered={spy} enableGroups={true} groupHeaderHeight={28} />);
+        render(
+            <DataGrid
+                {...basicProps}
+                columns={groupedColumns}
+                onItemHovered={spy}
+                enableGroups={true}
+                groupHeaderHeight={28}
+            />
+        );
 
         const el = screen.getByTestId(dataGridCanvasId);
         fireEvent.pointerMove(el, {
