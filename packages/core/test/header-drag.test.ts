@@ -675,7 +675,8 @@ test("при сужении окна превью помещается в дос
         window.dispatchEvent(new Event("resize"));
         vi.advanceTimersByTime(20);
         const node = document.querySelector<HTMLElement>(previewSelector);
-        expect(node?.style.transform).toContain(`scale(${70 / 85})`);
+        // Указатель остался на x=220, уже за правым краем нового окна.
+        expect(node?.style.transform).toBe(`translate(24px,22px) scale(${70 / 85})`);
     } finally {
         window.innerWidth = previous;
         end();

@@ -57,6 +57,12 @@ const position = (node: HTMLElement, x: number, y: number, height: number) => {
     node.style.height = height + "px";
 };
 
+// После resize последние координаты указателя могут оказаться за новым краем окна.
+function previewOffset(pointer: number, extent: number, viewport: number) {
+    const offset = pointer + extent + 12 > viewport ? pointer - extent - 12 : pointer + 12;
+    return Math.max(0, Math.min(viewport - extent, offset));
+}
+
 export function startVisuals(
     layout: Layout,
     source: Hit,
@@ -254,10 +260,10 @@ export function startVisuals(
             }
             // При сужении окна масштабируем уже снятый холст, без повторного вызова рендереров.
             const fit = Math.min(1, Math.max(1, window.innerWidth - 24) / w, Math.max(1, window.innerHeight - 24) / ph);
-            const px = x + w * fit + 12 > window.innerWidth ? x - w * fit - 12 : x + 12;
-            const py = y + ph * fit + 12 > window.innerHeight ? y - ph * fit - 12 : y + 12;
+            const px = previewOffset(x, w * fit, window.innerWidth);
+            const py = previewOffset(y, ph * fit, window.innerHeight);
             preview.style.transformOrigin = "top left";
-            preview.style.transform = `translate(${Math.max(0, px)}px,${Math.max(0, py)}px) scale(${fit})`;
+            preview.style.transform = `translate(${px}px,${py}px) scale(${fit})`;
             line.style.display = "none";
             if (!moved) return;
             const area = dragArea(rect, current.headerHeight, x, y, scale);
