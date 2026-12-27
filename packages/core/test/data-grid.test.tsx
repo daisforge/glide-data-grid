@@ -188,6 +188,47 @@ describe("data-grid", () => {
         scroller.remove();
     });
 
+    test("во время переноса клавиатура и нативный dragstart не активируют другие действия сетки", () => {
+        const onKeyDown = vi.fn();
+        const onKeyUp = vi.fn();
+        const onDragStart = vi.fn();
+        const onKeyboardMove = vi.fn();
+        const scroller = document.createElement("div");
+        document.body.append(scroller);
+        render(
+            <DataGrid
+                {...basicProps}
+                columns={basicProps.columns.map(c => ({ ...c, id: c.title }))}
+                eventTargetRef={{ current: scroller }}
+                experimental={{ headerDrag: { canDrag: () => true, onKeyboardMove } }}
+                isDraggable={true}
+                onDragStart={onDragStart}
+                onKeyDown={onKeyDown}
+                onKeyUp={onKeyUp}
+            />
+        );
+        const canvas = screen.getByTestId(dataGridCanvasId);
+        const down = new MouseEvent("pointerdown", { clientX: 60, clientY: 16, bubbles: true });
+        fireEvent(scroller, Object.assign(down, { pointerType: "mouse", pointerId: 1 }));
+        fireEvent.pointerMove(scroller, { clientX: 210, clientY: 16 });
+        for (const key of ["Delete", "Enter", "ArrowDown"]) {
+            fireEvent.keyDown(canvas, { key });
+            fireEvent.keyUp(canvas, { key });
+        }
+        fireEvent.dragStart(scroller, { clientX: 210, clientY: 16 });
+        fireEvent.keyDown(canvas, { altKey: true, code: "KeyM" });
+        expect(onKeyDown).not.toHaveBeenCalled();
+        expect(onKeyUp).not.toHaveBeenCalled();
+        expect(onKeyboardMove).not.toHaveBeenCalled();
+        expect(onDragStart).not.toHaveBeenCalled();
+        fireEvent.keyDown(window, { key: "Escape" });
+        fireEvent.keyDown(canvas, { key: "Enter" });
+        fireEvent.keyUp(canvas, { key: "Enter" });
+        expect(onKeyDown).toHaveBeenCalledTimes(1);
+        expect(onKeyUp).toHaveBeenCalledTimes(1);
+        scroller.remove();
+    });
+
     test("Emits mouse down", () => {
         const spy = vi.fn();
         render(<DataGrid {...basicProps} onMouseDown={spy} />);

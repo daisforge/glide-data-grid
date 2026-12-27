@@ -1,0 +1,179 @@
+import type { Rectangle } from "./data-grid-types.js";
+import type { HeaderDrag, Hit, Layout } from "./header-drag-types.js";
+import { drawHeaderPreview } from "./render/draw-header-preview.js";
+
+const minPreviewScale = 0.25;
+const columnForms = new Intl.PluralRules("ru");
+
+function columnCount(count: number) {
+    const form = columnForms.select(count);
+    const unit = form === "one" ? "колонка" : form === "few" ? "колонки" : "колонок";
+    return count.toLocaleString("ru-RU") + " " + unit;
+}
+
+export function snapshot(
+    header: HTMLCanvasElement,
+    source: Hit,
+    config: HeaderDrag,
+    layout: Layout,
+    range: { first: number; last: number; bounds: Rectangle; count: number },
+    abort: () => void,
+    selected?: readonly number[]
+) {
+    const rect = header.getBoundingClientRect();
+    const first = layout.bounds(header, range.first, -1);
+    const last = layout.bounds(header, range.last, -1);
+    if (!first || !last || rect.width <= 0 || rect.height <= 0) return;
+    const zoom = rect.width / layout.width;
+    const x = (first.x - rect.left) / zoom;
+    // Границы листа включают 1 px линии сетки. Границы группы уже обрезаны
+    // по viewport, поэтому полную ширину считаем по крайним листьям.
+    const fullWidth =
+        selected && layout.frame
+            ? selected.reduce((sum, index) => sum + (layout.frame?.mappedColumns[index].width ?? 0), 0)
+            : (last.x + last.width - first.x) / zoom - 1;
+    const available = Math.max(1, Math.min(480, window.innerWidth - 24));
+    const previewCount = selected?.length ?? range.last - range.first + 1;
+    // Размер определяет выбранное превью, а счётчик отражает состав переноса.
+    // Рисуем только исходную ячейку, сохраняя её ручку и пользовательский рендерер.
+    const compact = previewCount > 1 && (fullWidth * minPreviewScale > available || previewCount > 64);
+    const bounds = compact ? source.bounds : range.bounds;
+    const top = (bounds.y - rect.top) / zoom;
+    const height = compact || config.preview === "header" ? bounds.height / zoom : layout.headerHeight - top;
+    if (fullWidth <= 0 || height <= 0) return;
+    const image = header.ownerDocument.createElement("canvas");
+    const ctx = image.getContext("2d");
+    if (!ctx) return;
+    const width = compact ? 162 : fullWidth;
+    const label = compact && range.count > 0 ? columnCount(range.count) : undefined;
+    const counterFont = `600 11px ${layout.frame?.theme.fontFamily ?? "sans-serif"}`;
+    let counterWidth = 0;
+    if (label !== undefined) {
+        ctx.font = counterFont;
+        // Учитываем внутренние и внешние отступы и округление ширины текста браузером.
+        counterWidth = Math.min(Math.ceil(ctx.measureText(label).width) + 36, available * 0.65);
+    }
+    const scale = Math.min(
+        1,
+        Math.max(minPreviewScale, config.previewScale ?? 0.85),
+        (available - counterWidth) / width,
+        160 / height,
+        Math.max(1, window.innerHeight - 24) / height
+    );
+    const clipped = compact || selected !== undefined || x < layout.pinnedWidth || x + width > layout.width;
+    const dx = header.width / layout.width;
+    const dy = header.height / (layout.headerHeight + 1);
+    const w = width * scale + counterWidth;
+    const imageHeight = height * scale;
+    const ph = counterWidth ? Math.min(Math.max(38, imageHeight), Math.max(1, window.innerHeight - 24)) : imageHeight;
+    image.width = Math.max(1, Math.ceil(width * scale * Math.min(dx, 2)));
+    image.height = Math.max(1, Math.ceil(imageHeight * Math.min(dy, 2)));
+
+    let refresh = 0;
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    if (clipped) {
+        const frame = layout.frame;
+        if (!frame) return;
+        const paint = () => {
+            drawHeaderPreview(
+                frame,
+                ctx,
+                range.first,
+                range.last,
+                width,
+                top,
+                height,
+                compact ? [source.col] : selected
+            );
+        };
+        const repaint = () => {
+            refresh = 0;
+            if (disposed) return;
+            try {
+                paint();
+            } catch (error) {
+                abort();
+                throw error;
+            }
+        };
+        // Иконка в невидимом столбце может загрузиться только после первого рисования.
+        unsubscribe = config.onPreviewInvalidate?.(() => {
+            if (!disposed && !refresh) refresh = window.requestAnimationFrame(repaint);
+        });
+        try {
+            paint();
+        } catch (error) {
+            disposed = true;
+            window.cancelAnimationFrame(refresh);
+            unsubscribe?.();
+            throw error;
+        }
+    } else {
+        ctx.drawImage(header, x * dx, top * dy, width * dx, height * dy, 0, 0, image.width, image.height);
+    }
+    let preview: HTMLElement = image;
+    if (label !== undefined) {
+        preview = header.ownerDocument.createElement("div");
+        Object.assign(image.style, { width: width * scale + "px", height: imageHeight + "px" });
+        Object.assign(preview.style, {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            overflow: "hidden",
+            background: layout.frame?.theme.bgHeader ?? layout.background,
+            color: layout.frame?.theme.textHeader ?? layout.accent,
+            font: counterFont,
+        });
+        const counter = header.ownerDocument.createElement("span");
+        Object.assign(counter.style, {
+            margin: "0 8px",
+            padding: "4px 8px",
+            borderRadius: "6px",
+            background: layout.frame?.theme.bgHeaderHovered ?? layout.background,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+        });
+        counter.textContent = label;
+        preview.append(image, counter);
+    }
+    Object.assign(preview.style, {
+        position: "fixed",
+        inset: "0 auto auto 0",
+        margin: "0",
+        border: "none",
+        padding: "0",
+        width: w + "px",
+        height: ph + "px",
+        borderRadius: "6px",
+        boxShadow: "0 4px 16px rgba(0,0,0,.2)",
+        pointerEvents: "none",
+        zIndex: "2147483647",
+    });
+    preview.setAttribute("aria-hidden", "true");
+    preview.dataset.headerDrag = "preview";
+    return {
+        preview,
+        w,
+        ph,
+        dispose() {
+            disposed = true;
+            window.cancelAnimationFrame(refresh);
+            preview.remove();
+            unsubscribe?.();
+        },
+    };
+}
+
+// В верхнем слое браузера координаты fixed остаются координатами окна даже
+// внутри transform-контейнера, прокручиваемой модалки и нативного dialog.
+export function mountPreview(canvas: HTMLCanvasElement, preview: HTMLElement) {
+    const doc = canvas.ownerDocument;
+    const parent = canvas.closest("dialog[open]") ?? doc.fullscreenElement ?? doc.body;
+    parent.append(preview);
+    if (typeof preview.showPopover === "function") {
+        preview.popover = "manual";
+        preview.showPopover();
+    }
+}

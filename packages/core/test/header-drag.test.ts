@@ -70,7 +70,10 @@ function setup(
         onDrop,
         onPress,
     };
-    const { result } = renderHook(() =>
+    const measured = vi.fn((_el: HTMLCanvasElement, col: number, _row: number) => bounds(canvas, col));
+    const columns = keys.map(id => ({ id, sticky: false, group: grouped ? "G" : undefined }));
+    const layoutOptions: { visibleColumns?: { sourceIndex: number }[] } = {};
+    const { result, rerender } = renderHook(() =>
         useHeaderDrag(() => ({
             canvas,
             header,
@@ -88,16 +91,34 @@ function setup(
             headerHeight: grouped ? 80 : 40,
             pinnedWidth: 0,
             hit,
-            bounds,
+            bounds: measured,
             background: "white",
             accent: "blue",
-            columns: keys.map(id => ({ id, sticky: false, group: grouped ? "G" : undefined })),
+            columns,
+            ...layoutOptions,
         }))
     );
     const drag = result.current;
     const start = (x = 40) => drag.down(event(x) as PointerEvent, hit(canvas, x), click);
     const end = () => drag.up(event(278) as PointerEvent);
-    return { start, end, drag, click, onDrop, onPress, unlock, resetPointer, unsubscribe, header, invalidate: () => invalidate?.() };
+    return {
+        start,
+        end,
+        drag,
+        click,
+        measured,
+        rerender,
+        scroller,
+        columns,
+        layoutOptions,
+        onDrop,
+        onPress,
+        unlock,
+        resetPointer,
+        unsubscribe,
+        header,
+        invalidate: () => invalidate?.(),
+    };
 }
 
 test("удержание создаёт одно превью, отпускание передаёт место вставки и очищает слои", () => {
@@ -352,8 +373,11 @@ test("ошибка отложенной отрисовки отменяет пе
             throw new Error("Сбой обновления");
         })
         .mockImplementation(() => undefined);
-    const { start, drag, end, resetPointer, unsubscribe, invalidate, unlock, onDrop, click } =
-        setup(undefined, lastLeaf, true);
+    const { start, drag, end, resetPointer, unsubscribe, invalidate, unlock, onDrop, click } = setup(
+        undefined,
+        lastLeaf,
+        true
+    );
     start();
     drag.move(event(220));
     expect(document.querySelector(previewSelector)).not.toBeNull();
@@ -378,7 +402,7 @@ test.each([false, true])("превью широкой ветви с разреж
     const leafKeys = sparse ? keys.filter((_, i) => i % 2 === 0) : keys;
     const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
     const drop = vi.fn();
-    const { start, drag, end, invalidate } = setup(
+    const { start, drag, end, invalidate, measured } = setup(
         undefined,
         () => ({ leafKeys, resolve: () => ({ outside: true, drop }) }),
         true,
@@ -393,6 +417,8 @@ test.each([false, true])("превью широкой ветви с разреж
     invalidate();
     vi.advanceTimersByTime(20);
     expect(paint).toHaveBeenCalledTimes(2);
+    // Вне окна не запрашиваем границы родителя, обходящие всю группу.
+    expect(measured.mock.calls.filter(call => call[2] === -2).length).toBeLessThan(12);
     for (const call of paint.mock.calls) {
         expect(call[6]).toBe(40);
         expect(call[7]).toEqual([0]);
@@ -468,7 +494,14 @@ test("раздельные фрагменты сохраняют свои гра
         { x: -40, y: 0, right: 100, bottom: 40 },
         { x: 200, y: 0, right: 300, bottom: 40 },
     ];
-    expect(maskPath(boxes, 20, () => 1, () => 1)).toBe("M20 1H100V40H20ZM201 1H300V40H201Z");
+    expect(
+        maskPath(
+            boxes,
+            20,
+            () => 1,
+            () => 1
+        )
+    ).toBe("M20 1H100V40H20ZM201 1H300V40H201Z");
 });
 
 test("у ступенчатой маски остаётся заливка на стыке уровней и нет двойной непрозрачности", () => {
@@ -477,8 +510,174 @@ test("у ступенчатой маски остаётся заливка на 
         { x: 100, y: 0, right: 200, bottom: 80 },
         { x: 200, y: 40, right: 300, bottom: 80 },
     ];
-    const path = maskPath(boxes, 0, () => 1, () => 1);
+    const path = maskPath(
+        boxes,
+        0,
+        () => 1,
+        () => 1
+    );
     expect(path).toContain("M1 1H200V40H1Z");
     expect(path).toContain("M101 41H300V80H101Z");
     expect(path).toContain("M101 40H200V41H101Z");
+});
+
+test.each(["blur", "lostpointercapture", "pointercancel"])(
+    "после %s поздний pointerup не превращается в клик",
+    type => {
+        const { start, drag, end, onDrop, click, unlock } = setup();
+        start();
+        drag.move(event(220));
+        window.dispatchEvent(Object.assign(new Event(type), { pointerId: 1 }));
+        expect(drag.active()).toBe(false);
+        expect(end()).toBe(true);
+        expect(unlock).toHaveBeenCalledTimes(1);
+        expect(onDrop).not.toHaveBeenCalled();
+        expect(click).not.toHaveBeenCalled();
+    }
+);
+
+test("при ошибке блокировки сбрасывает указатель и допускает следующий жест", () => {
+    const { start, end, onPress, resetPointer, drag } = setup();
+    onPress.mockImplementationOnce(() => {
+        throw new Error("Сбой нажатия");
+    });
+    expect(() => start()).toThrow("Сбой нажатия");
+    expect(resetPointer).toHaveBeenCalledTimes(1);
+    expect(drag.active()).toBe(false);
+    expect(end()).toBe(true);
+    expect(start()).toBe(true);
+    expect(end()).toBe(false);
+});
+
+test("при ошибке открытия превью очищает уже созданные слои, подписку и блокировку", () => {
+    vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const { start, drag, unlock, unsubscribe, end } = setup(undefined, lastLeaf, true);
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+        configurable: true,
+        value() {
+            throw new Error("Сбой открытия");
+        },
+    });
+    try {
+        start();
+        expect(() => drag.move(event(220))).toThrow("Сбой открытия");
+        expect(document.querySelector(dragSelector)).toBeNull();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(unlock).toHaveBeenCalledTimes(1);
+        expect(end()).toBe(true);
+    } finally {
+        if (original) Object.defineProperty(HTMLElement.prototype, "showPopover", original);
+        else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+    }
+});
+
+test("завершает перенос, даже если снаружи таблицы остановили всплытие pointerup", () => {
+    const { start, drag, onDrop, unlock } = setup();
+    const outside = document.createElement("div");
+    document.body.append(outside);
+    outside.addEventListener("pointerup", e => e.stopPropagation());
+    start();
+    drag.move(event(222));
+    outside.dispatchEvent(
+        Object.assign(new MouseEvent("pointerup", { bubbles: true, clientX: 310 }), { pointerId: 1 })
+    );
+    expect(drag.active()).toBe(false);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(onDrop).not.toHaveBeenCalled();
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("после короткого нажатия с остановленным pointerup превью не появляется", () => {
+    const { start, scroller, drag, unlock, click } = setup();
+    start();
+    scroller.addEventListener("pointerup", e => e.stopPropagation());
+    scroller.dispatchEvent(Object.assign(new MouseEvent("pointerup", { bubbles: true }), { pointerId: 1 }));
+    // Движение мыши до страховочной отмены больше не является частью жеста.
+    drag.move(event(220));
+    vi.advanceTimersByTime(250);
+    expect(drag.active()).toBe(false);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(click).not.toHaveBeenCalled();
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("обычный короткий клик обрабатывается один раз и не отменяет следующий жест", () => {
+    const { start, scroller, drag, click, unlock, end } = setup();
+    start();
+    scroller.addEventListener("pointerup", e => drag.up(e), { once: true });
+    scroller.dispatchEvent(Object.assign(new MouseEvent("pointerup", { bubbles: true }), { pointerId: 1 }));
+    expect(click).toHaveBeenCalledTimes(1);
+    start();
+    vi.advanceTimersByTime(210);
+    expect(drag.active()).toBe(true);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    end();
+});
+
+test("синхронная отмена из правила захвата не оставляет слоёв без сессии", () => {
+    const { start, drag, unlock } = setup(undefined, () => {
+        window.dispatchEvent(new Event("blur"));
+        return { leafKeys: ["a"], resolve: () => null };
+    });
+    start();
+    drag.move(event(220));
+    expect(drag.active()).toBe(false);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(dragSelector)).toBeNull();
+});
+
+test("при закреплённой первой колонке не измеряет скрытые прокруткой участки маски", () => {
+    const keys = Array.from({ length: 10_000 }, (_, i) => String(i));
+    const { start, drag, columns, layoutOptions, measured, end } = setup(
+        undefined,
+        () => ({
+            leafKeys: keys.filter((_, i) => i % 2 !== 0),
+            resolve: () => null,
+        }),
+        true,
+        keys
+    );
+    vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    columns[0].sticky = true;
+    columns[0].group = undefined;
+    layoutOptions.visibleColumns = [0, 9997, 9998, 9999].map(sourceIndex => ({ sourceIndex }));
+    start(120);
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    expect(measured.mock.calls.length).toBeLessThan(20);
+    end();
+});
+
+test("отмена при финальной проверке цели не применяет устаревшее решение", () => {
+    const drop = vi.fn();
+    const { start, drag, end, resetPointer } = setup(undefined, () => ({
+        leafKeys: ["a"],
+        resolve: () => {
+            window.dispatchEvent(new Event("blur"));
+            return { side: "after", drop };
+        },
+    }));
+    start();
+    drag.move(event(220));
+    end();
+    expect(drop).not.toHaveBeenCalled();
+    expect(resetPointer).toHaveBeenCalledTimes(1);
+});
+
+test("при сужении окна превью помещается в доступную ширину без повторной отрисовки", () => {
+    const { start, drag, end } = setup();
+    start();
+    drag.move(event(220));
+    const previous = window.innerWidth;
+    try {
+        window.innerWidth = 94;
+        window.dispatchEvent(new Event("resize"));
+        vi.advanceTimersByTime(20);
+        const node = document.querySelector<HTMLElement>(previewSelector);
+        expect(node?.style.transform).toContain(`scale(${70 / 85})`);
+    } finally {
+        window.innerWidth = previous;
+        end();
+    }
 });

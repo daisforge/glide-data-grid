@@ -39,18 +39,24 @@ export function geometry(
     pinned: number
 ) {
     const width = rect.width / scale;
-    function region(part: HeaderRegion) {
+    function region(part: HeaderRegion, forMask = false) {
         const first = indices.get(part.first);
         const last = indices.get(part.last);
         if (first === undefined || last === undefined || first > last) return;
         const left = bounds(first, -1);
         const right = bounds(last, -1);
+        if (!left || !right) return;
+        const x = (left.x - rect.left) / scale;
+        const edge = (right.x + right.width - rect.left) / scale - 1;
+        // Для маски вне окна не обходим всю группу ради высоты. У линии
+        // опора может быть за краем окна, а её протяжённость — видимой.
+        if (forMask && (x >= width || edge <= pinned)) return;
         const top = bounds(first, part.row);
         const bottom = bounds(last, part.endRow ?? part.row);
-        if (!left || !right || !top || !bottom) return;
+        if (!top || !bottom) return;
         return {
-            x: (left.x - rect.left) / scale,
-            right: (right.x + right.width - rect.left) / scale - 1,
+            x,
+            right: edge,
             y: (top.y - rect.top) / scale,
             bottom: Math.min(header, (bottom.y + bottom.height - rect.top) / scale),
         };
@@ -75,7 +81,7 @@ export function geometry(
         }
         return undefined;
     }
-    return { region, line };
+    return { region, line, maskRegion: (part: HeaderRegion) => region(part, true) };
 }
 
 // Линия сетки занимает 1 CSS px. При дробном масштабе она может затронуть

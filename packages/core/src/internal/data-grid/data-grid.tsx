@@ -1542,6 +1542,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         hit: getMouseArgsForPosition,
         bounds: getBoundsForItem,
         columns: mappedColumns,
+        visibleColumns: columnLayout.effectiveCols,
         width,
         pinnedWidth: columnLayout.axis.pinnedEnd,
         headerHeight: totalHeaderHeight,
@@ -1887,6 +1888,11 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
 
     const onKeyDownImpl = React.useCallback(
         (event: React.KeyboardEvent<HTMLCanvasElement>) => {
+            if (headerDrag.active()) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
             const canvas = ref.current;
             if (canvas === null) return;
 
@@ -1936,11 +1942,16 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
                 location,
             });
         },
-        [onKeyDown, selection, getBoundsForItem, experimental?.headerDrag?.onKeyboardMove, mappedColumns]
+        [onKeyDown, headerDrag, selection, getBoundsForItem, experimental?.headerDrag?.onKeyboardMove, mappedColumns]
     );
 
     const onKeyUpImpl = React.useCallback(
         (event: React.KeyboardEvent<HTMLCanvasElement>) => {
+            if (headerDrag.active()) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
             const canvas = ref.current;
             if (canvas === null) return;
 
@@ -1966,7 +1977,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
                 location,
             });
         },
-        [onKeyUp, selection, getBoundsForItem]
+        [onKeyUp, headerDrag, selection, getBoundsForItem]
     );
 
     const refImpl = React.useCallback(
@@ -1993,7 +2004,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
     const onDragStartImpl = React.useCallback(
         (event: DragEvent) => {
             const canvas = ref.current;
-            if (canvas === null || isDraggable === false || isResizing) {
+            if (canvas === null || headerDrag.active() || isDraggable === false || isResizing) {
                 event.preventDefault();
                 return;
             }
@@ -2133,6 +2144,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         [
             isDraggable,
             isResizing,
+            headerDrag,
             getMouseArgsForPosition,
             onDragStart,
             getBoundsForItem,
