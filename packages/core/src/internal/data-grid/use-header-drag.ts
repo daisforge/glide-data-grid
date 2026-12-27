@@ -83,7 +83,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     window.cancelAnimationFrame(frame);
                     window.removeEventListener("keydown", keydown, true);
                     window.removeEventListener("blur", abort);
-                    canvas.removeEventListener("blur", abort);
+                    canvas.removeEventListener("focusout", focusOut);
                     window.removeEventListener("pointerdown", cancelPointer, true);
                     window.removeEventListener("pointerup", captureUp, true);
                     window.removeEventListener("contextmenu", blockMenu, true);
@@ -122,6 +122,12 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         window.clearTimeout(timer);
                         timer = window.setTimeout(abort, 0);
                     }
+                }
+                function focusOut(event: FocusEvent) {
+                    // Glide переводит фокус в ячейку доступной таблицы внутри canvas.
+                    // focusout всплывает и от этой ячейки, когда фокус уходит из грида.
+                    const next = event.relatedTarget;
+                    if (!(next instanceof Node && canvas.contains(next))) abort();
                 }
                 function cancelPointer(event: PointerEvent) {
                     if (event.pointerId === ev.pointerId) abort();
@@ -225,7 +231,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                 let timer = window.setTimeout(start, config.startDelayMs ?? 200);
                 window.addEventListener("keydown", keydown, true);
                 window.addEventListener("blur", abort);
-                canvas.addEventListener("blur", abort);
+                canvas.addEventListener("focusout", focusOut);
                 window.addEventListener("pointerdown", cancelPointer, true);
                 window.addEventListener("pointerup", captureUp, true);
                 window.addEventListener("contextmenu", blockMenu, true);

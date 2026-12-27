@@ -809,3 +809,25 @@ test("для высоты исходной группы кадр не измер
     expect(measured.mock.calls.filter(call => call[2] === -2)).toHaveLength(0);
     end();
 });
+
+test("перенос сохраняется при переходе из canvas в доступную ячейку, но отменяется при выходе из сетки", () => {
+    const { canvas, start, drag, end, onDrop, unlock } = setup();
+    const cell = document.createElement("td");
+    const input = document.createElement("input");
+    canvas.append(cell);
+    document.body.append(input);
+    canvas.tabIndex = 0;
+    cell.tabIndex = 0;
+    canvas.focus();
+    start();
+    drag.move(event(220));
+    cell.focus();
+    expect(drag.active()).toBe(true);
+    expect(document.querySelector(previewSelector)).not.toBeNull();
+    input.focus();
+    expect(drag.active()).toBe(false);
+    expect(document.querySelector(dragSelector)).toBeNull();
+    expect(end()).toBe(true);
+    expect(unlock).toHaveBeenCalledOnce();
+    expect(onDrop).not.toHaveBeenCalled();
+});
