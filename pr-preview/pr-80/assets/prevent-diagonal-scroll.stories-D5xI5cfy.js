@@ -1,7 +1,0 @@
-import{R as e}from"./iframe-CbNE1QAv.js";import{D as s}from"./data-editor-all-C4gpfsd7.js";import{B as i,D as c,P as m,u as p,d as u}from"./utils-KxfVISMv.js";import{S as g}from"./story-utils-BnLacNVZ.js";import"./preload-helper-C1FmrZbK.js";import"./image-window-loader-CHfewgM0.js";import"./throttle-DzL2PD-E.js";import"./marked.esm-DOZMmX6i.js";import"./flatten-C179BqSP.js";import"./scrolling-data-grid-BOicIV0V.js";import"./index-D_kXk1yT.js";import"./useResizeDetector-DGGlKaR8.js";const w={title:"Glide-Data-Grid/DataEditor Demos",decorators:[r=>e.createElement(g,null,e.createElement(i,{title:"Prevent Diagonal Scroll",description:e.createElement(e.Fragment,null,e.createElement(c,null,"Diagonal scrolling can be prevented by setting"," ",e.createElement(m,null,"preventDiagonalScrolling"),"."))},e.createElement(r,null)))]},t=()=>{const{cols:r,getCellContent:n}=p(200);return e.createElement(s,{...u,getCellContent:n,columns:r,preventDiagonalScrolling:!0,rows:5e3})};var o,a,l;t.parameters={...t.parameters,docs:{...(o=t.parameters)==null?void 0:o.docs,source:{originalSource:`() => {
-  const {
-    cols,
-    getCellContent
-  } = useMockDataGenerator(200);
-  return <DataEditor {...defaultProps} getCellContent={getCellContent} columns={cols} preventDiagonalScrolling={true} rows={5000} />;
-}`,...(l=(a=t.parameters)==null?void 0:a.docs)==null?void 0:l.source}}};const x=["PreventDiagonalScroll"];export{t as PreventDiagonalScroll,x as __namedExportsOrder,w as default};
