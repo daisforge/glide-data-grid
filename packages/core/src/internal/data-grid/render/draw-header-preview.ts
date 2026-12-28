@@ -60,7 +60,9 @@ export function drawHeaderPreview(
                   },
             frame.touchMode,
             frame.enableLowDprHairline,
-            heights.length
+            heights.length,
+            // Скрытый из превью сосед может продолжать группу на следующем уровне.
+            frame.headerGroups?.regions
         );
         drawGridLines(
             ctx,

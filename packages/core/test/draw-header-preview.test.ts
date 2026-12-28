@@ -4,7 +4,7 @@ import { CompactSelection } from "../src/internal/data-grid/data-grid-types.js";
 import { drawHeaderPreview } from "../src/internal/data-grid/render/draw-header-preview.js";
 import type { DrawGridArg } from "../src/internal/data-grid/render/draw-grid-arg.js";
 
-function render(top: number, height: number, selected?: number[]) {
+function render(top: number, height: number, selected?: number[], mixed = false) {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (ctx === null) throw new Error("Нет контекста canvas");
@@ -17,8 +17,10 @@ function render(top: number, height: number, selected?: number[]) {
             width: 140,
             title: String(sourceIndex),
             sticky: false,
-            group: sourceIndex === 0 ? [key, "nested"] : [key],
+            group: sourceIndex === 0 || (mixed && sourceIndex === 2) ? [key, "nested"] : [key],
         })),
+        // В смешанной группе второй лист занимает следующий уровень.
+        headerGroups: mixed ? { levels: 2, regions: [] } : undefined,
         headerHeight: 34,
         groupHeaderHeight: [32, 32],
         enableGroups: true,
@@ -36,6 +38,14 @@ function render(top: number, height: number, selected?: number[]) {
 }
 
 describe("Шапка за пределами видимой области", () => {
+    it("сохраняет высоту группы с вложенным соседом при выборе только неглубокого листа", () => {
+        const full = render(0, 98, undefined, true);
+        const partial = render(0, 98, [1], true);
+        const height = full.group.mock.calls[0][0].rect.height;
+        expect(height).toBe(31); // Рендерер оставляет один пиксель под разделитель.
+        expect(partial.group.mock.calls[0][0].rect.height).toBe(height);
+    });
+
     it("уменьшает ширину родителя до единственного выбранного листа", () => {
         const { leaf, group } = render(0, 98, [2]);
         expect(leaf).toHaveBeenCalledTimes(1);
