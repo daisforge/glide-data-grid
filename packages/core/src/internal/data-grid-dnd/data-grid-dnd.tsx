@@ -212,6 +212,7 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
 
     const onMouseUpImpl = React.useCallback(
         (args: GridMouseEventArgs, isOutside: boolean) => {
+            const wasResizing = resizeCol !== undefined && lastResizeWidthRef.current !== -1;
             if (args.button === 0) {
                 if (resizeCol !== undefined) {
                     // if the column is in selection, the selection may contain extra cols, so lets just re-send the last
@@ -267,7 +268,9 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
                     onRowMoved?.(dragRow, dropRow);
                 }
             }
-            onMouseUp?.(args, isOutside);
+            // Завершённый resize не должен превращать предыдущий клик
+            // в двойной клик для автоподбора ширины в редакторе.
+            onMouseUp?.(wasResizing ? { ...args, isDoubleClick: false } : args, isOutside);
         },
         [
             onMouseUp,

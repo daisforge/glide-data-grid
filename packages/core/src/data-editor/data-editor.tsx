@@ -2730,9 +2730,9 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 const currentWidth =
                     currentInput !== undefined && "width" in currentInput ? currentInput.width : undefined;
                 if (currentInput !== undefined && target?.id === inputCol.id && currentWidth === inputWidth) {
-                    // `index` is the column index without the row marker. Use
-                    // the original external callback because the adapted
-                    // callback applies the current row-marker offset again.
+                    // `index` — индекс столбца без row marker. Используем
+                    // исходный внешний колбэк, потому что адаптированный
+                    // колбэк повторно применяет текущее смещение row marker.
                     latest.onColumnResize?.(currentInput, measured.width, index, measured.width);
                 }
             } catch (error) {
@@ -2778,7 +2778,13 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
         if (autoSizeColumnScope === "all") {
             const remeasure = async () => {
                 for (const { col, intent } of tasks) {
-                    await runAutoSize(col, intent);
+                    try {
+                        await runAutoSize(col, intent);
+                    } catch {
+                        // Ошибка чтения одного столбца не должна останавливать
+                        // измерение остальных выбранных столбцов.
+                        if (autoSizeIntents.current.get(col) === intent) autoSizeIntents.current.delete(col);
+                    }
                 }
             };
             void remeasure();

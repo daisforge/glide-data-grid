@@ -1,7 +1,7 @@
 /* eslint-disable sonarjs/no-duplicate-string */
 import * as React from "react";
-import { render, fireEvent, screen } from "@testing-library/react";
-import { CompactSelection } from "../src/index.js";
+import { act, render, fireEvent, screen } from "@testing-library/react";
+import { CompactSelection, GridCellKind } from "../src/index.js";
 import type { DataEditorRef } from "../src/data-editor/data-editor.js";
 import { vi, expect, describe, test, beforeEach, afterEach } from "vitest";
 import { EventedDataEditor, basicProps, prep, Context, standardBeforeEach, standardAfterEach } from "./test-utils.js";
@@ -27,7 +27,7 @@ describe("data-editor", () => {
         render(<EventedDataEditor {...basicProps} onColumnMoved={spy} onColumnResize={spy} />, {
             wrapper: Context,
         });
-        prep();
+        prep(false);
         const canvas = screen.getByTestId("data-grid-canvas");
 
         fireEvent.pointerDown(canvas, {
@@ -54,22 +54,29 @@ describe("data-editor", () => {
         expect(spy).toBeCalledWith({ icon: "headerCode", title: "B", width: 160 }, 200, 1, 200);
     });
 
-    test("не запускает автоподбор после перетаскивания в интервале двойного клика", async () => {
-        const resize = vi.fn();
+    test("клик по границе и сразу перетаскивание не запускают автоподбор", async () => {
+        const getCellsForSelection = vi.fn((r: { height: number }) =>
+            Array.from({ length: r.height }, () => [
+                { kind: GridCellKind.Text as const, allowOverlay: false, data: "x", displayData: "x" },
+            ])
+        );
         vi.useFakeTimers();
-        render(<EventedDataEditor {...basicProps} onColumnResize={resize} />, { wrapper: Context });
-        prep();
+        render(
+            <EventedDataEditor {...basicProps} rows={100} getCellsForSelection={getCellsForSelection} onColumnResize={vi.fn()} />,
+            { wrapper: Context }
+        );
+        prep(false);
         const canvas = screen.getByTestId("data-grid-canvas");
 
-        fireEvent.pointerDown(canvas, { clientX: 310, clientY: 16 });
-        fireEvent.pointerMove(canvas, { clientX: 350, clientY: 16, buttons: 1 });
-        fireEvent.pointerUp(canvas, { clientX: 350, clientY: 16 });
+        fireEvent.pointerDown(canvas, { clientX: 150, clientY: 16 });
+        fireEvent.pointerUp(canvas, { clientX: 150, clientY: 16 });
+        await act(async () => vi.advanceTimersByTime(100));
+        fireEvent.pointerDown(canvas, { clientX: 150, clientY: 16 });
+        fireEvent.pointerMove(canvas, { clientX: 190, clientY: 16, buttons: 1 });
+        fireEvent.pointerMove(canvas, { clientX: 152, clientY: 16, buttons: 1 });
+        await act(async () => fireEvent.pointerUp(canvas, { clientX: 152, clientY: 16 }));
 
-        expect(resize).toHaveBeenCalled();
-        const callsAfterDrag = resize.mock.calls.length;
-        fireEvent.pointerDown(canvas, { clientX: 350, clientY: 16 });
-        fireEvent.pointerUp(canvas, { clientX: 350, clientY: 16 });
-        expect(resize.mock.calls.length).toBe(callsAfterDrag);
+        expect(getCellsForSelection).not.toHaveBeenCalled();
     });
 
     test("Auto Resize Column", async () => {
