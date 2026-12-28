@@ -158,7 +158,7 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
                         const rect = canvas.getBoundingClientRect();
                         const scale = rect.width / canvas.offsetWidth;
                         const width = args.bounds.width / scale;
-                        resizeStartWidthRef.current = width;
+                        resizeStartWidthRef.current = args.localEventX / scale;
                         onColumnResizeStart?.(columns[col], width, col, width + (columns[col].growOffset ?? 0));
                     } else if (args.kind === "header" && canDragCol) {
                         setDragStartX(args.bounds.x);

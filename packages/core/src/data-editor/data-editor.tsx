@@ -2783,6 +2783,7 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                     } catch (error) {
                         // Ошибка чтения одного столбца не должна останавливать
                         // автоподбор остальных выбранных столбцов.
+                        // eslint-disable-next-line no-console
                         console.error("Не удалось подобрать ширину столбца", error);
                     }
                 }

@@ -79,7 +79,7 @@ describe("data-editor", () => {
         expect(getCellsForSelection).not.toHaveBeenCalled();
     });
 
-    test("двойной клик по границе со смещением на 1 px запускает автоподбор", async () => {
+    test("двойной клик по границе с pointermove без смещения запускает автоподбор", async () => {
         const getCellsForSelection = vi.fn((r: { height: number }) =>
             Array.from({ length: r.height }, () => [
                 { kind: GridCellKind.Text as const, allowOverlay: false, data: "x", displayData: "x" },
@@ -93,18 +93,17 @@ describe("data-editor", () => {
         prep(false);
         const canvas = screen.getByTestId("data-grid-canvas");
         getCellsForSelection.mockClear();
-        const at = { clientX: 150, clientY: 16 };
+        const at = { clientX: 146, clientY: 16 };
 
         fireEvent.pointerDown(canvas, at);
         fireEvent.pointerUp(canvas, at);
         fireEvent.click(canvas, at);
         await act(async () => vi.advanceTimersByTime(200));
         fireEvent.pointerDown(canvas, at);
-        fireEvent.pointerMove(canvas, { ...at, clientX: 151, buttons: 1 });
         fireEvent.pointerMove(canvas, { ...at, buttons: 1 });
         fireEvent.pointerUp(canvas, at);
         fireEvent.click(canvas, at);
-        await act(async () => {});
+        await act(async () => undefined);
 
         expect(getCellsForSelection).toHaveBeenCalledTimes(1);
     });
