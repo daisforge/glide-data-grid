@@ -98,11 +98,11 @@ export function geometry(
     return { region, line, maskRegion: (part: HeaderRegion) => region(part, true) };
 }
 
-// Линия сетки занимает 1 CSS px. При дробном масштабе она может затронуть
-// несколько физических пикселей. Сохраняем их целиком, не сдвигая дальний край.
-export function maskInset(start: number, dpr: number, scale: number) {
-    const epsilon = 0.0001;
-    return (Math.ceil((start + scale) * dpr - epsilon) - Math.floor(start * dpr + epsilon)) / (dpr * scale);
+// Внешняя рамка лежит за пределами canvas. Внутренние разделители Glide
+// рисует по центру edge + 0.5. Оставляем ровно до дальнего края штриха
+// в координатах сетки, без повторного округления при масштабировании.
+export function maskInset(edge: number, strokeWidth: number) {
+    return edge > 0 ? (1 + strokeWidth) / 2 : 0;
 }
 
 type Interval = { x: number; right: number };
@@ -110,12 +110,7 @@ type MaskBox = Interval & { y: number; bottom: number };
 
 // Один путь для нескольких областей. Обрабатываем только полосы между
 // границами масок, независимо от количества строк и листьев в таблице.
-export function maskPath(
-    boxes: readonly MaskBox[],
-    pinned: number,
-    insetX: (x: number) => number,
-    insetY: (y: number) => number
-) {
+export function maskPath(boxes: readonly MaskBox[], pinned: number, strokeWidth: number) {
     const edges = [...new Set(boxes.flatMap(b => [b.y, b.bottom]))].sort((a, b) => a - b);
     const ordered = [...boxes].sort((a, b) => a.x - b.x);
     let above: Interval[] = [];
@@ -133,10 +128,10 @@ export function maskPath(
             if (prev && box.x <= prev.right + 0.0001) prev.right = Math.max(prev.right, box.right);
             else spans.push({ x: box.x, right: box.right });
         }
-        const top = Math.min(bottom, y + insetY(y));
+        const top = Math.min(bottom, y + maskInset(y, strokeWidth));
         let cursor = 0;
         for (const span of spans) {
-            span.x = Math.max(pinned, span.x + insetX(span.x));
+            span.x = Math.max(pinned, span.x + maskInset(span.x, strokeWidth));
             fill(span.x, top, span.right, bottom);
             // Если выше тоже есть заливка, стык внутри блока не должен просвечивать.
             while (cursor < above.length && above[cursor].right <= span.x) cursor++;

@@ -3,6 +3,7 @@ import type { GridMouseEventArgs } from "./event-args.js";
 import { dragArea, geometry, maskInset, maskPath } from "./header-drag-geometry.js";
 import { mountPreview, snapshot } from "./header-drag-preview.js";
 import type { DragPlan, HeaderPoint, Hit, Layout } from "./header-drag-types.js";
+import { getHairlineWidth } from "./render/data-grid-render.hairline.js";
 import { groupRowBounds, isGroupEqual } from "./render/data-grid-lib.js";
 
 export function readHeader(layout: Layout, args: GridMouseEventArgs): Hit | undefined {
@@ -274,9 +275,7 @@ export function startVisuals(
             });
             shade.style.display = boxes.length > 0 ? "block" : "none";
             if (boxes.length > 0) {
-                const dpr = window.devicePixelRatio || 1;
-                const insetX = (left: number) => maskInset(rect.left + left * scale, dpr, scale);
-                const insetY = (topEdge: number) => maskInset(rect.top + topEdge * scale, dpr, scale);
+                const strokeWidth = getHairlineWidth(current.frame?.enableLowDprHairline === true);
                 if (boxes.length === 1) {
                     const box = boxes[0];
                     const left = Math.max(current.pinnedWidth, box.x);
@@ -286,13 +285,14 @@ export function startVisuals(
                     shade.style.width = width + "px";
                     shade.style.clipPath = "";
                     // Сначала отступаем от границы колонки, затем отсекаем невидимую часть.
-                    shade.style.paddingLeft = Math.min(width, Math.max(0, box.x + insetX(box.x) - left)) + "px";
-                    shade.style.paddingTop = Math.min(height, insetY(box.y)) + "px";
+                    shade.style.paddingLeft =
+                        Math.min(width, Math.max(0, box.x + maskInset(box.x, strokeWidth) - left)) + "px";
+                    shade.style.paddingTop = Math.min(height, maskInset(box.y, strokeWidth)) + "px";
                 } else {
                     position(shade, 0, 0, rect.height / scale);
                     shade.style.width = current.width + "px";
                     shade.style.padding = "0";
-                    const path = maskPath(boxes, current.pinnedWidth, insetX, insetY);
+                    const path = maskPath(boxes, current.pinnedWidth, strokeWidth);
                     if (path === "") shade.style.display = "none";
                     else shade.style.clipPath = 'path("' + path + '")';
                 }

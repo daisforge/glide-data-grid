@@ -224,8 +224,8 @@ test("подсветка строки не расширяет снимок, ве
     const shade = document.querySelector<HTMLElement>(sourceSelector);
     const line = document.querySelector<HTMLElement>(indicatorSelector);
     expect(shade?.style.backgroundClip).toBe("content-box");
-    expect(shade?.style.paddingLeft).toBe("1px");
-    expect(shade?.style.paddingTop).toBe("1px");
+    expect(shade?.style.paddingLeft).toBe("0px");
+    expect(shade?.style.paddingTop).toBe("0px");
     expect(shade?.style.opacity).toBe("0.6");
     expect(shade?.style.width).toBe("300px");
     expect(shade?.style.height).toBe("40px");
@@ -465,13 +465,29 @@ test("перенос одного заголовка широкой группы
 });
 
 test.each([
-    [0, 1, 1, 1],
-    [0, 2, 1, 1],
-    [203, 1.25, 1, 1.6],
-    [736, 0.8, 1, 2.5],
-    [0, 2, 0.9, 2 / 1.8],
-])("отступ маски покрывает физические пиксели границы при x=%s, DPR=%s, масштабе %s", (x, dpr, scale, expected) => {
-    expect(maskInset(x, dpr, scale)).toBeCloseTo(expected);
+    [0, 1, 0],
+    [0, 1.25, 0],
+    [203.25, 1, 1],
+    [736, 1.25, 1.125],
+])("отступ от края %s при толщине штриха %s", (edge, strokeWidth, expected) => {
+    expect(maskInset(edge, strokeWidth)).toBeCloseTo(expected);
+});
+
+test("внутренний разделитель сохранён без дополнительной полосы при дробном DPR", () => {
+    const { start, drag, end } = setup();
+    const previous = window.devicePixelRatio;
+    try {
+        window.devicePixelRatio = 1.25;
+        start(135);
+        drag.move(event(220));
+        vi.advanceTimersByTime(20);
+        const shade = document.querySelector<HTMLElement>(sourceSelector);
+        expect(shade?.style.paddingLeft).toBe("1px");
+        expect(shade?.style.paddingTop).toBe("0px");
+    } finally {
+        window.devicePixelRatio = previous;
+        end();
+    }
 });
 
 test("смежные области одного уровня не открывают внутренний разделитель", () => {
@@ -488,7 +504,7 @@ test("смежные области одного уровня не открыв�
     vi.advanceTimersByTime(20);
     const masks = document.querySelectorAll<HTMLElement>(sourceSelector);
     expect(masks).toHaveLength(1);
-    expect(masks[0].style.clipPath).toContain("M1 1H300V40H1Z");
+    expect(masks[0].style.clipPath).toContain("M0 0H300V40H0Z");
     end();
 });
 
@@ -497,14 +513,7 @@ test("раздельные фрагменты сохраняют свои гра
         { x: -40, y: 0, right: 100, bottom: 40 },
         { x: 200, y: 0, right: 300, bottom: 40 },
     ];
-    expect(
-        maskPath(
-            boxes,
-            20,
-            () => 1,
-            () => 1
-        )
-    ).toBe("M20 1H100V40H20ZM201 1H300V40H201Z");
+    expect(maskPath(boxes, 20, 1)).toBe("M20 0H100V40H20ZM201 0H300V40H201Z");
 });
 
 test("у ступенчатой маски остаётся заливка на стыке уровней и нет двойной непрозрачности", () => {
@@ -513,13 +522,8 @@ test("у ступенчатой маски остаётся заливка на 
         { x: 100, y: 0, right: 200, bottom: 80 },
         { x: 200, y: 40, right: 300, bottom: 80 },
     ];
-    const path = maskPath(
-        boxes,
-        0,
-        () => 1,
-        () => 1
-    );
-    expect(path).toContain("M1 1H200V40H1Z");
+    const path = maskPath(boxes, 0, 1);
+    expect(path).toContain("M0 0H200V40H0Z");
     expect(path).toContain("M101 41H300V80H101Z");
     expect(path).toContain("M101 40H200V41H101Z");
 });
@@ -789,7 +793,7 @@ test.each([0, 1])("слитый лист %i в связке не обрезае�
     expect(ctx?.rect).toHaveBeenCalledWith(full * 85, 0, 85, 68);
     expect(ctx?.rect).toHaveBeenCalledWith((1 - full) * 85, 34, 85, 34);
     const mask = document.querySelector<HTMLElement>(sourceSelector);
-    expect(mask?.style.clipPath).toContain(`M${full * 100 + 1} 1H${full * 100 + 100}V40`);
+    expect(mask?.style.clipPath).toContain(`M${full * 101} 0H${full * 100 + 100}V40`);
     end();
 });
 
