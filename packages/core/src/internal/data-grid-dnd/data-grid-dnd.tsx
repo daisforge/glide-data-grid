@@ -148,6 +148,7 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
                     if (bounds !== undefined) {
                         setResizeColStartX(bounds.x);
                         setResizeCol(columns.length - 1);
+                        resizeStartWidthRef.current = bounds.width;
                     }
                 } else if (args.kind === "header" && col >= lockColumns) {
                     const canvas = canvasRef?.current;
@@ -157,6 +158,7 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
                         const rect = canvas.getBoundingClientRect();
                         const scale = rect.width / canvas.offsetWidth;
                         const width = args.bounds.width / scale;
+                        resizeStartWidthRef.current = args.localEventX / scale;
                         onColumnResizeStart?.(columns[col], width, col, width + (columns[col].growOffset ?? 0));
                     } else if (args.kind === "header" && canDragCol) {
                         setDragStartX(args.bounds.x);
@@ -195,9 +197,13 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
     );
 
     const lastResizeWidthRef = React.useRef(-1);
+    const resizeStartWidthRef = React.useRef<number | undefined>(undefined);
+    const resizeMovedRef = React.useRef(false);
 
     const clearAll = React.useCallback(() => {
         lastResizeWidthRef.current = -1;
+        resizeStartWidthRef.current = undefined;
+        resizeMovedRef.current = false;
         setDragRow(undefined);
         setDropRow(undefined);
         setDragStartY(undefined);
@@ -212,6 +218,7 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
 
     const onMouseUpImpl = React.useCallback(
         (args: GridMouseEventArgs, isOutside: boolean) => {
+            const wasResizing = resizeCol !== undefined && resizeMovedRef.current;
             if (args.button === 0) {
                 if (resizeCol !== undefined) {
                     // if the column is in selection, the selection may contain extra cols, so lets just re-send the last
@@ -267,7 +274,9 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
                     onRowMoved?.(dragRow, dropRow);
                 }
             }
-            onMouseUp?.(args, isOutside);
+            // Завершённый resize не должен превращать предыдущий клик
+            // в двойной клик для автоподбора ширины в редакторе.
+            onMouseUp?.(wasResizing ? { ...args, isDoubleClick: false } : args, isOutside);
         },
         [
             onMouseUp,
@@ -321,6 +330,9 @@ const DataGridDnd: React.FunctionComponent<DataGridDndProps> = p => {
                 // newWidth — сырая drag-ширина (расстояние от левого края колонки до мыши)
                 const newWidth = (event.clientX - resizeColStartX) / scale;
                 const column = columns[resizeCol];
+                if (resizeStartWidthRef.current !== undefined && Math.abs(newWidth - resizeStartWidthRef.current) > 3) {
+                    resizeMovedRef.current = true;
+                }
                 // ns — базовая ширина (без growOffset), 4-й аргумент — полная ширина (с growOffset)
                 // Потребитель (обёртка) обычно использует ns для обновления column.width,
                 // а 4-й аргумент — для информации (например, freeze-grow использует его

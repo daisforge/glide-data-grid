@@ -174,6 +174,9 @@ Most data grids will want to set the majority of these props one way or another.
 | Name                                                  | Description                                                                                                                                                                         |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [keybindings](#keybindings)                           | Controls which keybindings are enabled while the grid is selected.                                                                                                                  |
+| [autoSizeColumnScope](#autosizecolumnscope)           | Selects visible rows or all rows for automatic column sizing.                                                                                                                       |
+| [autoSizeColumnSelection](#autosizecolumnselection)   | Explicitly selects columns to size together on a double click.                                                                                                                     |
+| [getCellContentForAutoSize](#getcellcontentforautosize) | Provides cells for automatic sizing without running display logic.                                                                                                                 |
 | [maxColumnAutoWidth](#maxcolumnwidth)                 | Sets the maximum width a column can be auto-sized to.                                                                                                                               |
 | [maxColumnWidth](#maxcolumnwidth)                     | Sets the maximum width the user can resize a column to.                                                                                                                             |
 | [minColumnWidth](#maxcolumnwidth)                     | Sets the minimum width the user can resize a column to.                                                                                                                             |
@@ -1302,6 +1305,37 @@ The `event` parameter is one of:
 ---
 
 ## onCellContextMenu
+
+---
+
+## autoSizeColumnScope
+
+```ts
+autoSizeColumnScope?: "visible" | "all";
+```
+
+Controls which rows are considered by automatic column sizing. The default is `"visible"`.
+In `"all"` mode, keep the cell source reference stable between renders.
+
+---
+
+## autoSizeColumnSelection
+
+```ts
+autoSizeColumnSelection?: readonly number[];
+```
+
+Explicitly enables mass auto-sizing for the listed column indexes when the user double-clicks a boundary. Indexes do not include the row marker. Each column receives its own measured width.
+
+---
+
+## getCellContentForAutoSize
+
+```ts
+getCellContentForAutoSize?: (cell: Item) => GridCell;
+```
+
+Provides cell content for automatic sizing without invoking display rendering logic. It is used when `getCellsForSelection` is `true`.
 
 ---
 
