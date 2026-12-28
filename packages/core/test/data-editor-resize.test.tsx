@@ -27,7 +27,7 @@ describe("data-editor", () => {
         render(<EventedDataEditor {...basicProps} onColumnMoved={spy} onColumnResize={spy} />, {
             wrapper: Context,
         });
-        prep(false);
+        prep();
         const canvas = screen.getByTestId("data-grid-canvas");
 
         fireEvent.pointerDown(canvas, {
@@ -77,6 +77,36 @@ describe("data-editor", () => {
         await act(async () => fireEvent.pointerUp(canvas, { clientX: 152, clientY: 16 }));
 
         expect(getCellsForSelection).not.toHaveBeenCalled();
+    });
+
+    test("двойной клик по границе со смещением на 1 px запускает автоподбор", async () => {
+        const getCellsForSelection = vi.fn((r: { height: number }) =>
+            Array.from({ length: r.height }, () => [
+                { kind: GridCellKind.Text as const, allowOverlay: false, data: "x", displayData: "x" },
+            ])
+        );
+        vi.useFakeTimers();
+        render(
+            <EventedDataEditor {...basicProps} rows={100} getCellsForSelection={getCellsForSelection} onColumnResize={vi.fn()} />,
+            { wrapper: Context }
+        );
+        prep(false);
+        const canvas = screen.getByTestId("data-grid-canvas");
+        getCellsForSelection.mockClear();
+        const at = { clientX: 150, clientY: 16 };
+
+        fireEvent.pointerDown(canvas, at);
+        fireEvent.pointerUp(canvas, at);
+        fireEvent.click(canvas, at);
+        await act(async () => vi.advanceTimersByTime(200));
+        fireEvent.pointerDown(canvas, at);
+        fireEvent.pointerMove(canvas, { ...at, clientX: 151, buttons: 1 });
+        fireEvent.pointerMove(canvas, { ...at, buttons: 1 });
+        fireEvent.pointerUp(canvas, at);
+        fireEvent.click(canvas, at);
+        await act(async () => {});
+
+        expect(getCellsForSelection).toHaveBeenCalledTimes(1);
     });
 
     test("Auto Resize Column", async () => {

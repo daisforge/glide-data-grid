@@ -2780,10 +2780,10 @@ const DataEditorImpl: React.ForwardRefRenderFunction<DataEditorRef, DataEditorPr
                 for (const { col, intent } of tasks) {
                     try {
                         await runAutoSize(col, intent);
-                    } catch {
+                    } catch (error) {
                         // Ошибка чтения одного столбца не должна останавливать
-                        // измерение остальных выбранных столбцов.
-                        if (autoSizeIntents.current.get(col) === intent) autoSizeIntents.current.delete(col);
+                        // автоподбор остальных выбранных столбцов.
+                        console.error("Не удалось подобрать ширину столбца", error);
                     }
                 }
             };
