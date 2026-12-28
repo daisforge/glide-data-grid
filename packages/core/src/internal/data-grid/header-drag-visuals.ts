@@ -136,7 +136,7 @@ export function startVisuals(
         selected
     );
     if (!copy) return;
-    const { preview, w, ph } = copy;
+    const { preview } = copy;
     const doc = canvas.ownerDocument;
     const cursor = scroller.style.cursor;
     let action: HTMLElement | undefined;
@@ -281,7 +281,9 @@ export function startVisuals(
                           : rect.height / scale;
                 return right > left && bottom > b.y ? [{ x: b.x, y: b.y, right, bottom }] : [];
             });
-            function resolveFeedback(): { box?: Rectangle; drop: () => void; label?: string } | undefined {
+            function resolveFeedback():
+                | { box?: Rectangle; drop: () => void; label?: string; action?: string; outside?: boolean }
+                | undefined {
                 if (!moved) return;
                 const area = dragArea(rect, current.headerHeight, x, y, scale, viewport);
                 if (area.kind === "body") return;
@@ -367,12 +369,19 @@ export function startVisuals(
                 }
             }
             // При сужении окна масштабируем уже снятый холст, без повторного вызова рендереров.
-            const fit = Math.min(1, Math.max(1, window.innerWidth - 24) / w, Math.max(1, window.innerHeight - 24) / ph);
+            const { w, ph, decorated } = copy.setAction(feedback?.outside === true ? feedback.action : undefined);
+            const fit = Math.min(
+                1,
+                480 / w,
+                Math.max(1, window.innerWidth - 24) / w,
+                Math.max(1, window.innerHeight - 24) / ph
+            );
             const px = previewOffset(x, w * fit, window.innerWidth);
             const py = previewOffset(y, ph * fit, window.innerHeight);
             preview.style.transformOrigin = "top left";
             preview.style.transform = `translate(${px}px,${py}px) scale(${fit})`;
             showAction(feedback?.label, px, py, ph * fit);
+            if (action) action.style.clipPath = decorated ? "inset(50%)" : "";
             const box = feedback?.box;
             line.style.display = box ? "block" : "none";
             if (box) {

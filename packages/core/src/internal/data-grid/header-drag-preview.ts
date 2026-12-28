@@ -50,7 +50,11 @@ export function snapshot(
     const ctx = image.getContext("2d");
     if (!ctx) return;
     const width = compact ? 162 : fullWidth;
-    const label = compact && range.count > 0 ? (config.formatCount?.(range.count) ?? String(range.count)) : undefined;
+    const decoration = config.outsidePreview;
+    const label =
+        (compact && range.count > 0) || (decoration && range.count > 1)
+            ? (config.formatCount?.(range.count) ?? String(range.count))
+            : undefined;
     const counterFont = `600 11px ${layout.frame?.theme.fontFamily ?? "sans-serif"}`;
     let counterWidth = 0;
     if (label !== undefined) {
@@ -58,19 +62,22 @@ export function snapshot(
         // Учитываем внутренние и внешние отступы и округление ширины текста браузером.
         counterWidth = Math.min(Math.ceil(ctx.measureText(label).width) + 36, available * 0.65);
     }
+    const normalCounterWidth = compact ? counterWidth : 0;
     const scale = Math.min(
         1,
         Math.max(minPreviewScale, config.previewScale ?? 0.85),
-        (available - counterWidth) / width,
+        (available - normalCounterWidth) / width,
         160 / height,
         Math.max(1, window.innerHeight - 24) / height
     );
     const clipped = compact || selected !== undefined || x < layout.pinnedWidth || x + width > layout.width;
     const dx = header.width / layout.width;
     const dy = header.height / (layout.headerHeight + 1);
-    const w = width * scale + counterWidth;
+    const w = width * scale + normalCounterWidth;
     const imageHeight = height * scale;
-    const ph = counterWidth ? Math.min(Math.max(38, imageHeight), Math.max(1, window.innerHeight - 24)) : imageHeight;
+    const ph = normalCounterWidth
+        ? Math.min(Math.max(38, imageHeight), Math.max(1, window.innerHeight - 24))
+        : imageHeight;
     image.width = Math.max(1, Math.ceil(width * scale * Math.min(dx, 2)));
     image.height = Math.max(1, Math.ceil(imageHeight * Math.min(dy, 2)));
 
@@ -130,7 +137,8 @@ export function snapshot(
         ctx.drawImage(header, x * dx, top * dy, width * dx, height * dy, 0, 0, image.width, image.height);
     }
     let preview: HTMLElement = image;
-    if (label !== undefined) {
+    const counter = label !== undefined ? header.ownerDocument.createElement("span") : undefined;
+    if (counter || decoration) {
         preview = header.ownerDocument.createElement("div");
         Object.assign(image.style, { width: width * scale + "px", height: imageHeight + "px" });
         Object.assign(preview.style, {
@@ -138,11 +146,13 @@ export function snapshot(
             alignItems: "center",
             justifyContent: "space-between",
             overflow: "hidden",
-            background: layout.frame?.theme.bgHeader ?? layout.background,
+            background: compact ? (layout.frame?.theme.bgHeader ?? layout.background) : "transparent",
             color: layout.frame?.theme.textHeader ?? layout.accent,
             font: counterFont,
         });
-        const counter = header.ownerDocument.createElement("span");
+        preview.append(image);
+    }
+    if (counter && label !== undefined) {
         Object.assign(counter.style, {
             margin: "0 8px",
             padding: "4px 8px",
@@ -153,7 +163,7 @@ export function snapshot(
             textOverflow: "ellipsis",
         });
         counter.textContent = label;
-        preview.append(image, counter);
+        if (compact) preview.append(counter);
     }
     Object.assign(preview.style, {
         position: "fixed",
@@ -170,10 +180,58 @@ export function snapshot(
     });
     preview.setAttribute("aria-hidden", "true");
     preview.dataset.headerDrag = "preview";
+    const normal = { w, ph, decorated: false };
+    const iconSize = 16;
+    const gap = 8;
+    const outside = {
+        w: width * scale + counterWidth + iconSize + (counter ? gap : 2 * gap),
+        ph: Math.max(ph, counter ? 32 : iconSize + gap),
+        decorated: true,
+    };
+    let icon: HTMLElement | undefined;
+    let active = false;
+    function setAction(action?: string) {
+        const show = decoration !== undefined && decoration.action === action;
+        if (show === active) return active ? outside : normal;
+        if (show) {
+            if (!icon) {
+                const original = decoration.icon();
+                if (!original) return normal;
+                icon = header.ownerDocument.createElement("span");
+                icon.append(original.cloneNode(true));
+                Object.assign(icon.style, {
+                    display: "flex",
+                    color: decoration.color,
+                    flexShrink: "0",
+                    width: iconSize + "px",
+                    height: iconSize + "px",
+                    marginRight: gap + "px",
+                    marginLeft: counter ? "0" : gap + "px",
+                });
+            }
+            if (counter && !compact) preview.append(counter);
+            preview.append(icon);
+            preview.style.justifyContent = "flex-start";
+            preview.style.outline = "1px solid " + decoration.color;
+            preview.style.outlineOffset = "-1px";
+        } else {
+            icon?.remove();
+            if (!compact) counter?.remove();
+            preview.style.justifyContent = "space-between";
+            preview.style.outline = "";
+            preview.style.outlineOffset = "";
+        }
+        active = show;
+        const size = active ? outside : normal;
+        preview.style.background =
+            active || compact ? (layout.frame?.theme.bgHeader ?? layout.background) : "transparent";
+        preview.style.width = size.w + "px";
+        preview.style.height = size.ph + "px";
+        return size;
+    }
     return {
         preview,
-        w,
-        ph,
+        setAction,
         dispose() {
             disposed = true;
             window.cancelAnimationFrame(refresh);

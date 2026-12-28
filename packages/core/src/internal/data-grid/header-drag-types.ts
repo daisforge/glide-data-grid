@@ -10,6 +10,12 @@ export interface HeaderDrag {
     readonly preview?: "header" | "branch";
     readonly previewScale?: number;
     readonly dimming?: number;
+    /** Оформление разрешённого внешнего действия. Иконка остаётся во владении приложения. */
+    readonly outsidePreview?: {
+        readonly action: string;
+        readonly color: string;
+        readonly icon: () => Element | null;
+    };
     readonly formatCount?: (count: number) => string;
     /** Команду открывает сфокусированный grid. Список и координаты запрашиваются только по клавише. */
     readonly onKeyboardMove?: (input: {

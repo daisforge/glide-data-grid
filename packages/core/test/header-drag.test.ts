@@ -854,3 +854,47 @@ test("следующее нажатие по меню сбрасывает пр�
     drag.resetIgnoredUp();
     expect(end()).toBe(false);
 });
+
+test.each([1, 2, 3, 100])("действие скрытия для %i листьев и возврат над шапкой", count => {
+    const keys = Array.from({ length: count }, (_, i) => String(i));
+    const drop = vi.fn();
+    const { start, drag, end, config, layoutOptions } = setup(
+        undefined,
+        () => ({
+            leafKeys: keys,
+            previewKeys: count === 100 ? undefined : [keys[0]],
+            resolve: (_hit, _candidate, area) =>
+                area?.kind === "outside" ? { outside: true, action: "hide", label: "Скрыть", drop } : null,
+        }),
+        count === 100,
+        keys
+    );
+    vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
+    const icon = document.createElement("i");
+    layoutOptions.config = {
+        ...config,
+        outsidePreview: { action: "hide", color: "red", icon: () => icon },
+        formatCount: n => "N=" + n,
+    };
+    start();
+    drag.move(event(220));
+    vi.advanceTimersByTime(20);
+    const preview = document.querySelector<HTMLElement>(previewSelector);
+    if (!preview) throw new Error("Нет снимка");
+    const width = preview.style.width;
+    const image = preview.querySelector("canvas");
+    drag.move(event(320));
+    vi.advanceTimersByTime(20);
+    expect(preview.style.outline).toContain("red");
+    expect(preview.querySelectorAll("i")).toHaveLength(1);
+    expect(preview.textContent).toBe(count > 1 ? "N=" + count : "");
+    drag.move(event(210));
+    vi.advanceTimersByTime(20);
+    expect(preview.querySelector("i")).toBeNull();
+    expect(preview.style.outline).toBe("");
+    expect(preview.style.width).toBe(width);
+    expect(preview.textContent).toBe(count === 100 ? "N=100" : "");
+    expect(preview.querySelector("canvas")).toBe(image);
+    end();
+    expect(drop).not.toHaveBeenCalled();
+});
