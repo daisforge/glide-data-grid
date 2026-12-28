@@ -93,7 +93,7 @@ export function startVisuals(
     source: Hit,
     range: { first: number; last: number },
     abort: () => void,
-    plan?: DragPlan
+    plan: DragPlan
 ) {
     const { canvas, header, config, scroller } = layout;
     if (!canvas || !header || !config || !scroller || !header.parentElement) return;
@@ -101,12 +101,12 @@ export function startVisuals(
     for (const [i, column] of layout.columns.entries()) {
         if (column.id !== undefined && !column.sticky) indices.set(column.id, i);
     }
-    const ranges = !plan || plan.headerOnly === true ? [range] : selectedRanges(indices, plan.leafKeys);
-    const parts = plan?.previewKeys ? selectedRanges(indices, plan.previewKeys) : ranges;
+    const ranges = plan.headerOnly === true ? [range] : selectedRanges(indices, plan.leafKeys);
+    const parts = plan.previewKeys ? selectedRanges(indices, plan.previewKeys) : ranges;
     if (parts.length === 0 || ranges.length === 0) return;
     const first = parts[0].first;
     const last = parts[parts.length - 1].last;
-    const row = plan?.previewRow ?? source.row;
+    const row = plan.previewRow ?? source.row;
     // У видимого фрагмента название группы может находиться за границей снимка.
     const previewLevel = -row - 2;
     const cut =
@@ -123,14 +123,14 @@ export function startVisuals(
     const copy = snapshot(
         header,
         source,
-        { ...config, preview: plan?.headerOnly === true ? "header" : (plan?.preview ?? config.preview) },
+        { ...config, preview: plan.headerOnly === true ? "header" : (plan.preview ?? config.preview) },
         layout,
         {
             first,
             last,
             bounds,
             row,
-            count: plan?.headerOnly === true ? 0 : (plan?.leafKeys.length ?? range.last - range.first + 1),
+            count: plan.headerOnly === true ? 0 : plan.leafKeys.length,
         },
         abort,
         selected
@@ -141,12 +141,12 @@ export function startVisuals(
     const cursor = scroller.style.cursor;
     let action: HTMLElement | undefined;
     const regions: NonNullable<DragPlan["dimmed"]> =
-        plan?.dimmed ??
+        plan.dimmed ??
         ranges.map(part => ({
             first: layout.columns[part.first].id ?? "",
             last: layout.columns[part.last].id ?? "",
-            row: plan?.previewKeys ? source.row : row,
-            scope: plan?.headerOnly === true ? "level" : "columns",
+            row: plan.previewKeys ? source.row : row,
+            scope: plan.headerOnly === true ? "level" : "columns",
         }));
     const masks = regions.flatMap(mask => splitLeafMask(mask, indices, layout.columns));
     const shade = doc.createElement("div");
@@ -210,18 +210,26 @@ export function startVisuals(
             mountPreview(owner, action);
         }
         if (action.textContent !== label) action.textContent = label;
-        const left = Math.max(0, Math.min(x, window.innerWidth - action.offsetWidth - 6));
+        // Проценты в transform зависят от размеров подписи. Браузер ограничит
+        // её положение без синхронного измерения сразу после записи текста.
+        const left = `max(0px, min(${x}px, 100vw - 100% - 6px))`;
         const top =
-            y + previewHeight + action.offsetHeight + 6 < window.innerHeight
-                ? y + previewHeight + 4
-                : Math.max(0, y - action.offsetHeight - 4);
-        action.style.transform = "translate(" + left + "px," + top + "px)";
+            y + previewHeight + 40 < window.innerHeight
+                ? `min(${y + previewHeight + 4}px, 100vh - 100% - 4px)`
+                : `max(0px, ${y - 4}px - 100%)`;
+        action.style.transform = `translate(${left}, ${top})`;
     }
+    const scrollOwner = scroller;
     return {
-        update(current: Layout, x: number, y: number, moved: boolean) {
-            const rect = canvas.getBoundingClientRect();
+        update(
+            current: Layout,
+            x: number,
+            y: number,
+            moved: boolean,
+            rect = owner.getBoundingClientRect(),
+            viewport = scrollOwner.getBoundingClientRect()
+        ) {
             const scale = rect.width / current.width;
-            scroller.style.cursor = "grabbing";
             if (scale <= 0) return;
             // Границы живут один кадр. Прокрутка и масштаб могут измениться к следующему.
             const measured = new Map<number, Rectangle | undefined>();
@@ -273,6 +281,67 @@ export function startVisuals(
                           : rect.height / scale;
                 return right > left && bottom > b.y ? [{ x: b.x, y: b.y, right, bottom }] : [];
             });
+            function resolveFeedback(): { box?: Rectangle; drop: () => void; label?: string } | undefined {
+                if (!moved) return;
+                const area = dragArea(rect, current.headerHeight, x, y, scale, viewport);
+                if (area.kind === "body") return;
+                if (area.kind === "outside") {
+                    const outside = plan.resolve(undefined, undefined, area);
+                    return outside?.outside === true || outside?.rejected === true ? outside : undefined;
+                }
+                const top = rowBounds(source.col, source.row);
+                if (!top) return;
+                // Стандартный кандидат остаётся на уровне захвата, даже если мышь пересекла ряд.
+                const hitY = source.row === -1 ? rect.top + (current.headerHeight - 1) * scale : top.y + scale;
+                const candidate = readHeader(current, current.hit(owner, x, hitY));
+                const hover = readHeader(current, current.hit(owner, x, y));
+                const decision = plan.resolve(
+                    hover && point(current, hover, x, y),
+                    candidate && point(current, candidate, x, hitY),
+                    area
+                );
+                if (disposed || !decision) return;
+                const { drop, indicator } = decision;
+                if (decision.rejected === true) return { drop };
+                if (decision.line) {
+                    const box = geo.line(decision.line);
+                    return box && { box, drop };
+                }
+                if (!hover) return;
+                const target = decision.at === "hover" ? hover : candidate;
+                if (!target) return;
+                const targetRange = span(current, target);
+                if (!targetRange) return;
+                const a = boundsAt(targetRange.first, -1);
+                const b = boundsAt(targetRange.last, -1);
+                if (!a || !b) return;
+                const rightEdge = b.x + b.width - scale;
+                const side = decision.side ?? (x < (a.x + rightEdge) / 2 ? "before" : "after");
+                const y0 = indicator === "header" ? 0 : (target.bounds.y - rect.top) / scale;
+                const h =
+                    indicator === "branch" || indicator === "header"
+                        ? current.headerHeight - y0
+                        : target.bounds.height / scale;
+                if (side === "inside")
+                    return {
+                        drop,
+                        box: {
+                            x: (target.bounds.x - rect.left) / scale,
+                            y: (target.bounds.y + target.bounds.height - rect.top) / scale - 2,
+                            width: target.bounds.width / scale,
+                            height: 2,
+                        },
+                    };
+                const edge = ((side === "before" ? a.x : rightEdge) - rect.left) / scale;
+                if (edge < current.pinnedWidth || edge > current.width + 1) return;
+                return {
+                    drop,
+                    box: { x: Math.min(current.width - 2, Math.max(0, edge - 1)), y: y0, width: 2, height: h },
+                };
+            }
+            const feedback = resolveFeedback();
+            if (disposed) return;
+            scrollOwner.style.cursor = "grabbing";
             shade.style.display = boxes.length > 0 ? "block" : "none";
             if (boxes.length > 0) {
                 const strokeWidth = getHairlineWidth(current.frame?.enableLowDprHairline === true);
@@ -303,80 +372,15 @@ export function startVisuals(
             const py = previewOffset(y, ph * fit, window.innerHeight);
             preview.style.transformOrigin = "top left";
             preview.style.transform = `translate(${px}px,${py}px) scale(${fit})`;
-            line.style.display = "none";
-            if (!moved) return;
-            const area = dragArea(rect, current.headerHeight, x, y, scale, scroller.getBoundingClientRect());
-            if (area.kind !== "header") {
-                const outside = area.kind === "outside" ? plan?.resolve(undefined, undefined, area) : undefined;
-                if (disposed) return;
-                showAction(outside?.label, px, py, ph * fit);
-                return outside?.outside === true || outside?.rejected === true ? outside.drop : undefined;
-            }
-            showAction(undefined, px, py, ph * fit);
-            const top = rowBounds(source.col, source.row);
-            if (!top) return;
-            // Стандартный кандидат остаётся на уровне захвата, даже если мышь пересекла ряд.
-            const hitY = source.row === -1 ? rect.top + (current.headerHeight - 1) * scale : top.y + scale;
-            const candidate = readHeader(current, current.hit(canvas, x, hitY));
-            const hover = plan ? readHeader(current, current.hit(canvas, x, y)) : candidate;
-            const decision = plan?.resolve(
-                hover && point(current, hover, x, y),
-                candidate && point(current, candidate, x, hitY),
-                area
-            );
-            if (disposed || (plan && !decision)) return;
-            if (decision?.rejected === true) return decision.drop;
-            if (decision?.line) {
-                const box = geo.line(decision.line);
-                if (!box) return;
+            showAction(feedback?.label, px, py, ph * fit);
+            const box = feedback?.box;
+            line.style.display = box ? "block" : "none";
+            if (box) {
                 position(line, box.x, box.y, box.height);
                 line.style.width = box.width + "px";
                 line.style.background = current.accent;
-                line.style.display = "block";
-                return decision.drop;
             }
-            if (!hover) return;
-            const target = decision?.at === "hover" ? hover : candidate;
-            if (!target) return;
-            const targetRange = span(current, target);
-            if (!targetRange) return;
-            const a = boundsAt(targetRange.first, -1);
-            const b = boundsAt(targetRange.last, -1);
-            if (!a || !b) return;
-            const rightEdge = b.x + b.width - scale;
-            const side = decision?.side ?? (x < (a.x + rightEdge) / 2 ? "before" : "after");
-            const indicator = decision?.indicator ?? config.indicator;
-            const y0 = indicator === "header" ? 0 : (target.bounds.y - rect.top) / scale;
-            const h =
-                indicator === "branch" || indicator === "header"
-                    ? current.headerHeight - y0
-                    : target.bounds.height / scale;
-            const sourceLeaf = current.columns[source.col].id;
-            const targetLeaf = current.columns[target.col].id;
-            if (side === "inside") {
-                line.style.background = current.accent;
-                line.style.width = target.bounds.width / scale + "px";
-                position(
-                    line,
-                    (target.bounds.x - rect.left) / scale,
-                    (target.bounds.y + target.bounds.height - rect.top) / scale - 2,
-                    2
-                );
-                line.style.display = "block";
-                return decision?.drop;
-            }
-            const edge = ((side === "before" ? a.x : rightEdge) - rect.left) / scale;
-            if (edge < current.pinnedWidth || edge > current.width + 1) return;
-            if (!decision && current.config?.canDrop?.(source.key, target.key, side, sourceLeaf, targetLeaf) !== true)
-                return;
-            line.style.background = current.accent;
-            line.style.boxShadow = "none";
-            line.style.width = "2px";
-            line.style.display = "block";
-            position(line, Math.min(current.width - 2, Math.max(0, edge - 1)), y0, h);
-            return (
-                decision?.drop ?? (() => current.config?.onDrop?.(source.key, target.key, side, sourceLeaf, targetLeaf))
-            );
+            return feedback?.drop;
         },
         dispose,
     };

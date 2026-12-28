@@ -576,10 +576,10 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
     const groupHeaderLevels = enableGroups ? getGroupLevels(mappedColumns) : 0;
     // Рендер, расчёт границ и hit-test должны использовать одну высоту каждого уровня.
     const groupHeaderHeight = React.useMemo(
-        () => typeof configuredGroupHeight === "number" && groupHeaderLevels > 1
+        () => typeof configuredGroupHeight === "number" && enableGroups
             ? Array.from({ length: groupHeaderLevels }, () => configuredGroupHeight)
             : configuredGroupHeight,
-        [configuredGroupHeight, groupHeaderLevels]
+        [configuredGroupHeight, groupHeaderLevels, enableGroups]
     );
     // Слитые группы (rowspan) — единый расчёт регионов для hit-test и bounds, чтобы они
     // совпадали с рендером. Пусто, если групп нет или ни одна группа не помечена span.
@@ -1562,6 +1562,7 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
             const eventTarget = eventTargetRef?.current;
             if (canvas === null || (ev.target !== canvas && ev.target !== eventTarget)) return;
             if (headerDrag.foreign(ev)) return;
+            headerDrag.resetIgnoredUp();
             mouseDown.current = true;
             clearResizeHover();
 

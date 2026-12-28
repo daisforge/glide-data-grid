@@ -754,10 +754,6 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
     };
     const drawHeaderTexture = () => {
         headerDrawn = true;
-        // Высота и объединения зависят от всего дерева, включая столбцы за краем окна.
-        const headerRows = typeof groupHeaderHeight === "number" && arg.headerGroups !== undefined
-            ? Array.from({ length: arg.headerGroups.levels }, () => groupHeaderHeight)
-            : groupHeaderHeight;
         drawGridHeaders(
             overlayCtx,
             effectiveCols,
@@ -766,7 +762,7 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
             width,
             translateX,
             headerHeight,
-            headerRows,
+            groupHeaderHeight,
             dragAndDropState,
             isResizing,
             selection,
@@ -794,7 +790,7 @@ export function drawGrid(arg: DrawGridArg, lastArg: DrawGridArg | undefined) {
             height,
             undefined,
             undefined,
-            headerRows,
+            groupHeaderHeight,
             totalHeaderHeight,
             getRowHeight,
             getRowThemeOverride,

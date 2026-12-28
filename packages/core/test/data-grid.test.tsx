@@ -161,7 +161,7 @@ describe("data-grid", () => {
     test("перенос подавляет меню шапки и данных только до отмены", () => {
         const onContextMenu = vi.fn();
         const onPress = vi.fn(() => vi.fn());
-        const onStart = vi.fn();
+        const resolveDrag = vi.fn(() => ({ leafKeys: ["A"], resolve: () => null }));
         const scroller = document.createElement("div");
         document.body.append(scroller);
         render(
@@ -169,7 +169,7 @@ describe("data-grid", () => {
                 {...basicProps}
                 columns={basicProps.columns.map(c => ({ ...c, id: c.title }))}
                 eventTargetRef={{ current: scroller }}
-                experimental={{ headerDrag: { canDrag: () => true, onPress, onStart, onDrop: vi.fn() } }}
+                experimental={{ headerDrag: { canDrag: () => true, onPress, resolveDrag } }}
                 onContextMenu={onContextMenu}
             />
         );
@@ -177,7 +177,7 @@ describe("data-grid", () => {
         fireEvent(scroller, Object.assign(down, { pointerType: "mouse", pointerId: 1 }));
         expect(onPress).toHaveBeenCalledTimes(1);
         fireEvent.pointerMove(scroller, { buttons: 1, clientX: 210, clientY: 16 });
-        expect(onStart).toHaveBeenCalledTimes(1);
+        expect(resolveDrag).toHaveBeenCalledTimes(1);
         for (const clientY of [16, 110]) {
             expect(fireEvent.contextMenu(scroller, { clientX: 210, clientY })).toBe(false);
         }
@@ -200,7 +200,13 @@ describe("data-grid", () => {
                 {...basicProps}
                 columns={basicProps.columns.map(c => ({ ...c, id: c.title }))}
                 eventTargetRef={{ current: scroller }}
-                experimental={{ headerDrag: { canDrag: () => true, onKeyboardMove } }}
+                experimental={{
+                    headerDrag: {
+                        canDrag: () => true,
+                        resolveDrag: () => ({ leafKeys: ["A"], resolve: () => null }),
+                        onKeyboardMove,
+                    },
+                }}
                 isDraggable={true}
                 onDragStart={onDragStart}
                 onKeyDown={onKeyDown}
@@ -238,6 +244,7 @@ describe("data-grid", () => {
                 experimental={{
                     headerDrag: {
                         canDrag: () => true,
+                        resolveDrag: () => null,
                         onKeyboardMove: input => {
                             bounds = input.bounds;
                         },

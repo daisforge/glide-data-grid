@@ -3,13 +3,6 @@ import type { HeaderDrag, Hit, Layout } from "./header-drag-types.js";
 import { drawHeaderPreview } from "./render/draw-header-preview.js";
 
 const minPreviewScale = 0.25;
-const columnForms = new Intl.PluralRules("ru");
-
-function columnCount(count: number) {
-    const form = columnForms.select(count);
-    const unit = form === "one" ? "колонка" : form === "few" ? "колонки" : "колонок";
-    return count.toLocaleString("ru-RU") + " " + unit;
-}
 
 export function snapshot(
     header: HTMLCanvasElement,
@@ -57,7 +50,7 @@ export function snapshot(
     const ctx = image.getContext("2d");
     if (!ctx) return;
     const width = compact ? 162 : fullWidth;
-    const label = compact && range.count > 0 ? columnCount(range.count) : undefined;
+    const label = compact && range.count > 0 ? (config.formatCount?.(range.count) ?? String(range.count)) : undefined;
     const counterFont = `600 11px ${layout.frame?.theme.fontFamily ?? "sans-serif"}`;
     let counterWidth = 0;
     if (label !== undefined) {

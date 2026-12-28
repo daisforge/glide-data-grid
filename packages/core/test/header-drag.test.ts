@@ -59,22 +59,33 @@ function setup(
     const resetPointer = vi.fn();
     const unsubscribe = vi.fn();
     let invalidate: (() => void) | undefined;
-    const config = {
+    const config: HeaderDrag = {
         onPreviewInvalidate: (listener: () => void) => {
             invalidate = listener;
             return unsubscribe;
         },
         isHandle,
-        resolveDrag,
+        resolveDrag:
+            resolveDrag ??
+            (source => ({
+                leafKeys: grouped ? keys : [source.leafKey],
+                resolve: (_hover, target) => {
+                    if (!target) return null;
+                    const side = target.xRatio < 0.5 ? "before" : "after";
+                    return { side, drop: () => onDrop(source.key, target.key, side, source.leafKey, target.leafKey) };
+                },
+            })),
         canDrag: () => true,
-        canDrop: () => true,
-        onDrop,
         onPress,
     };
     const measured = vi.fn((_el: HTMLCanvasElement, col: number, _row: number) => bounds(canvas, col));
     const columns = keys.map(id => ({ id, sticky: false, spanGroupHeader: false, group: grouped ? "G" : undefined }));
-    const layoutOptions: { headerHeight?: number; frame?: DrawGridArg; visibleColumns?: { sourceIndex: number }[] } =
-        {};
+    const layoutOptions: {
+        headerHeight?: number;
+        frame?: DrawGridArg;
+        config?: HeaderDrag;
+        visibleColumns?: { sourceIndex: number }[];
+    } = {};
     const { result, rerender } = renderHook(() =>
         useHeaderDrag(() => ({
             canvas,
@@ -113,6 +124,7 @@ function setup(
         scroller,
         columns,
         layoutOptions,
+        config,
         onDrop,
         onPress,
         unlock,
@@ -416,7 +428,7 @@ test.each([false, true])("превью широкой ветви с разреж
     const preview = document.querySelector<HTMLElement>(previewSelector);
     expect(Number.parseFloat(preview?.style.height ?? "")).toBeGreaterThan(30);
     expect(Number.parseFloat(preview?.style.width ?? "")).toBeLessThanOrEqual(480);
-    expect(preview?.textContent?.replace(/\s/g, " ")).toBe(sparse ? "5 000 колонок" : "10 000 колонок");
+    expect(preview?.textContent).toBe(sparse ? "5000" : "10000");
     invalidate();
     vi.advanceTimersByTime(20);
     expect(paint).toHaveBeenCalledTimes(2);
@@ -433,14 +445,13 @@ test.each([false, true])("превью широкой ветви с разреж
 
 test.each([
     [19, ""],
-    [20, "20 колонок"],
-    [21, "21 колонка"],
-    [22, "22 колонки"],
-    [112, "112 колонок"],
-] as const)("сохраняет полное превью до порога и склоняет счётчик для %i", (count, label) => {
+    [20, "N=20"],
+    [21, "N=21"],
+] as const)("сохраняет полное превью до порога и использует форматтер для %i", (count, label) => {
     const keys = Array.from({ length: count }, (_, i) => String(i));
     const paint = vi.spyOn(previewRenderer, "drawHeaderPreview").mockImplementation(() => undefined);
-    const { start, drag, end } = setup(undefined, undefined, true, keys);
+    const { start, drag, end, config, layoutOptions } = setup(undefined, undefined, true, keys);
+    layoutOptions.config = { ...config, formatCount: n => "N=" + n };
     start();
     drag.move(event(220));
     expect(document.querySelector(previewSelector)?.textContent).toBe(label);
@@ -834,4 +845,12 @@ test("перенос сохраняется при переходе из canvas 
     expect(end()).toBe(true);
     expect(unlock).toHaveBeenCalledOnce();
     expect(onDrop).not.toHaveBeenCalled();
+});
+
+test("следующее нажатие по меню сбрасывает пропущенное отпускание после Esc", () => {
+    const { start, drag, end } = setup();
+    start();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    drag.resetIgnoredUp();
+    expect(end()).toBe(false);
 });

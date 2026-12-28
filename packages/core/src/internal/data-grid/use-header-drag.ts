@@ -48,12 +48,15 @@ export function useHeaderDrag(getLayout: () => Layout) {
             active() {
                 return session.current !== undefined;
             },
+            // Меню и действия групп могут завершить pointerdown до вызова down.
+            resetIgnoredUp() {
+                ignoredUp.current = undefined;
+            },
             foreign(ev: PointerEvent) {
                 return session.current !== undefined && session.current.pointerId !== ev.pointerId;
             },
             down(ev: PointerEvent, args: GridMouseEventArgs, click: (args: GridMouseEventArgs) => void) {
                 if (session.current && session.current.pointerId !== ev.pointerId) return false;
-                ignoredUp.current = undefined;
                 session.current?.cancel();
                 const layout = latest.current();
                 let press;
@@ -156,31 +159,31 @@ export function useHeaderDrag(getLayout: () => Layout) {
                     frame = 0;
                     if (!visual) return;
                     const current = latest.current();
+                    const rect = canvas.getBoundingClientRect();
+                    const viewport = scroller.getBoundingClientRect();
+                    const maxScroll = scroller.scrollWidth - scroller.clientWidth;
+                    const scrollable = moved && current.config?.autoScroll !== false && maxScroll > 0;
+                    const previous = scroller.scrollLeft;
                     try {
-                        visual.update(current, x, y, moved);
+                        visual.update(current, x, y, moved, rect, viewport);
                     } catch (error) {
                         abort();
                         throw error;
                     }
-                    if (
-                        cancelled ||
-                        !moved ||
-                        current.config?.autoScroll === false ||
-                        scroller.scrollWidth <= scroller.clientWidth
-                    )
-                        return;
-                    const rect = canvas.getBoundingClientRect();
+                    if (cancelled || !scrollable) return;
                     const left = rect.left + (current.pinnedWidth * rect.width) / current.width;
-                    if (x < left || !insideViewport(rect, x, y, scroller.getBoundingClientRect())) return;
+                    if (x < left || !insideViewport(rect, x, y, viewport)) return;
                     const edge = Math.min(32, (rect.right - left) / 3);
                     const depth = 1 - Math.min(x - left, rect.right - x) / edge;
                     if (depth <= 0) return;
                     const direction = x - left < edge ? -1 : 1;
                     const step = Math.max(1, Math.min(time - last, 32) * 0.72 * depth * depth);
                     last = time;
-                    const previous = scroller.scrollLeft;
-                    scroller.scrollLeft += direction * step;
-                    if (previous !== scroller.scrollLeft) schedule();
+                    const next = Math.max(0, Math.min(maxScroll, previous + direction * step));
+                    if (next !== previous) {
+                        scroller.scrollLeft = next;
+                        schedule();
+                    }
                 }
                 function schedule() {
                     if (visual && !frame) frame = window.requestAnimationFrame(draw);
@@ -200,7 +203,7 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         current.config?.canDrag(source.key) !== true
                     )
                         return abort();
-                    const plan = current.config.resolveDrag?.(point(current, hit, ev.clientX, ev.clientY));
+                    const plan = current.config.resolveDrag(point(current, hit, ev.clientX, ev.clientY));
                     if (cancelled) return;
                     if (plan === null) return abort();
                     const layers = startVisuals(current, hit, range, abort, plan);
@@ -217,7 +220,6 @@ export function useHeaderDrag(getLayout: () => Layout) {
                         if (error instanceof DOMException && error.name === "NotFoundError") return abort();
                         throw error;
                     }
-                    current.config.onStart?.();
                     schedule();
                 };
                 const start = () => {

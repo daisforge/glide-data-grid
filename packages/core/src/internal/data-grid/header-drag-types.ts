@@ -10,7 +10,7 @@ export interface HeaderDrag {
     readonly preview?: "header" | "branch";
     readonly previewScale?: number;
     readonly dimming?: number;
-    readonly indicator?: "level" | "branch" | "header";
+    readonly formatCount?: (count: number) => string;
     /** Команду открывает сфокусированный grid. Список и координаты запрашиваются только по клавише. */
     readonly onKeyboardMove?: (input: {
         columns: readonly { key: string; index: number }[];
@@ -21,17 +21,8 @@ export interface HeaderDrag {
     /** Проверяется только при захвате. Для вставки доступен весь заголовок. */
     readonly isHandle?: (key: string, col: number, row: number, x: number, y: number) => boolean;
     /** Ключи листьев различают раздельно нарисованные части одной группы. */
-    readonly resolveDrag?: (point: HeaderPoint) => DragPlan | null;
-    readonly canDrop?: (
-        source: string,
-        target: string,
-        side: Side,
-        sourceLeaf?: string,
-        targetLeaf?: string
-    ) => boolean;
+    readonly resolveDrag: (point: HeaderPoint) => DragPlan | null;
     readonly onPress?: () => () => void;
-    readonly onDrop?: (source: string, target: string, side: Side, sourceLeaf?: string, targetLeaf?: string) => void;
-    readonly onStart?: () => void;
     readonly onPreviewInvalidate?: (redraw: () => void) => () => void;
 }
 
@@ -85,7 +76,7 @@ export type DragPlan = {
         readonly reason?: string;
         readonly at?: "hover" | "candidate";
         readonly side?: Side | "inside";
-        readonly indicator?: HeaderDrag["indicator"];
+        readonly indicator?: "level" | "branch" | "header";
         readonly drop: () => void;
     } | null;
 };
