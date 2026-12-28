@@ -1,3 +1,10 @@
+# [6.16.0](https://github.com/daisforge/glide-data-grid/compare/v6.15.1...v6.16.0) (2026-12-28)
+
+
+### Features
+
+* **data-grid:** добавить автоподбор ширины по всем строкам ([#79](https://github.com/daisforge/glide-data-grid/issues/79)) ([1860a3f](https://github.com/daisforge/glide-data-grid/commit/1860a3f06858c5cafe5e15d1da42d66da9d23ae8))
+
 ## [6.15.1](https://github.com/daisforge/glide-data-grid/compare/v6.15.0...v6.15.1) (2026-11-30)
 
 

@@ -1,6 +1,6 @@
 {
     "name": "@daisforge/glide-data-grid",
-    "version": "6.15.1",
+    "version": "6.16.0",
     "publishConfig": {
         "access": "public"
     },

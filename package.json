@@ -1,6 +1,6 @@
 {
     "name": "root",
-    "version": "6.15.1",
+    "version": "6.16.0",
     "scripts": {
         "start": "npm run storybook",
         "version": "./update-version.sh",
