@@ -1,4 +1,5 @@
 /* eslint-disable sonarjs/no-duplicate-string */
+import * as containerModule from "../src/internal/data-editor-container/data-grid-container.js";
 import * as React from "react";
 import { render, fireEvent, screen, act, createEvent } from "@testing-library/react";
 import {
@@ -49,6 +50,33 @@ describe("data-editor", () => {
 
     afterEach(() => {
         standardAfterEach();
+    });
+
+    test.each([
+        { height: 30, levels: 2 },
+        { height: [25, 35], levels: 2 },
+        { height: 30, levels: 3 },
+        { height: [30, 30, 30], levels: 3 },
+    ])("автовысота учитывает $levels уровня шапки при высоте $height", ({ height, levels }) => {
+        const container = vi.spyOn(containerModule, "DataEditorContainer");
+        try {
+            render(
+                <DataEditor
+                    {...basicProps}
+                    columns={[{ title: "План", width: 120, group: ["Год", "Квартал", "Месяц"].slice(0, levels) }]}
+                    headerHeight={36}
+                    groupHeaderHeight={height}
+                    trailingRowOptions={undefined}
+                    experimental={{ scrollbarWidthOverride: 0 }}
+                    rows={1}
+                    rowHeight={32}
+                />,
+                { wrapper: Context }
+            );
+            expect(container.mock.lastCall?.[0].inHeight).toBe(`${36 + 30 * levels + 32}px`);
+        } finally {
+            container.mockRestore();
+        }
     });
 
     test("Focus a11y cell", async () => {

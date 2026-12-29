@@ -72,6 +72,7 @@ export type CellBorderResolver = (col: number, row: number) => CellBorders | und
 /** @category Types */
 export type DrawHeaderCallback = (
     args: {
+        readonly isPreview?: boolean;
         ctx: CanvasRenderingContext2D;
         column: GridColumn;
         columnIndex: number;
@@ -92,6 +93,7 @@ export type DrawHeaderCallback = (
 /** @category Types */
 export type DrawGroupHeaderCallback = (
     args: {
+        readonly isPreview?: boolean;
         ctx: CanvasRenderingContext2D;
         groupName: string;
         level: number;
