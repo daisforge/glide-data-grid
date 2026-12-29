@@ -396,7 +396,7 @@ export function drawGroups(
                 let mergedHeight = 0;
                 for (let k = level; k < levels; k++) mergedHeight += heights[k] ?? heights[0] ?? 0;
                 spannedGroupRegions.push({ level, startCol: span[0], endCol: span[1], x, w, mergedHeight });
-            });
+            }, undefined, logicalRegions);
         }
     }
 
@@ -828,7 +828,7 @@ function drawGroupLevel(
         ctx.restore();
 
         finalX = x + w;
-    });
+    }, undefined, spannedGroupRegions);
 
     // Закрывающую вертикаль уровня рисуем ТОЛЬКО если на нём реально отрисована хотя бы
     // одна группа (finalX двигается лишь при обработанной группе). При частичной (hover)

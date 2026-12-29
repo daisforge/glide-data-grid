@@ -1,4 +1,4 @@
-import type { SpannedGroupRegionCols } from "./spanned-group-regions.js";
+import { findSpannedGroupRegion, type SpannedGroupRegionCols } from "./spanned-group-regions.js";
 export { type SpannedGroupRegionCols, findSpannedGroupRegion } from "./spanned-group-regions.js";
 import { type Item, type Rectangle } from "../data-grid-types.js";
 import { type MappedGridColumn, isGroupEqual } from "./data-grid-lib.js";
@@ -197,7 +197,8 @@ export function walkGroups(
     groupHeaderHeights: number | number[],
     level: number,
     cb: WalkGroupsCallback,
-    layout: ColumnLayout | undefined = columnLayoutOf(effectiveCols)
+    layout: ColumnLayout | undefined = columnLayoutOf(effectiveCols),
+    regions?: readonly SpannedGroupRegionCols[]
 ): void {
     const groupHeaderHeight = Array.isArray(groupHeaderHeights)
         ? groupHeaderHeights[level] ?? groupHeaderHeights[0] ?? 0
@@ -232,6 +233,16 @@ export function walkGroups(
             (layout === undefined || isScreenAdjacent(layout, effectiveCols[end - 1], effectiveCols[end]))
         ) {
             const endCol = effectiveCols[end];
+            // В разреженном превью соседями могут стать одноимённые группы с разной
+            // высотой. Склеивать их можно только в пределах исходной области rowspan.
+            if (layout === undefined && regions !== undefined && regions.length > 0) {
+                const prev = effectiveCols[end - 1].sourceIndex;
+                if (
+                    prev + 1 !== endCol.sourceIndex &&
+                    findSpannedGroupRegion(regions, prev, level) !==
+                        findSpannedGroupRegion(regions, endCol.sourceIndex, level)
+                ) break;
+            }
             boxWidth += endCol.width;
             spanMinCol = Math.min(spanMinCol, endCol.sourceIndex);
             spanMaxCol = Math.max(spanMaxCol, endCol.sourceIndex);

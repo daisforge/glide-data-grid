@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { getDataEditorTheme, mergeAndRealizeTheme } from "../src/common/styles.js";
 import { CompactSelection } from "../src/internal/data-grid/data-grid-types.js";
 import { drawHeaderPreview } from "../src/internal/data-grid/render/draw-header-preview.js";
+import { getSpannedGroupRegions } from "../src/internal/data-grid/render/data-grid-render.walk.js";
 import type { DrawGridArg } from "../src/internal/data-grid/render/draw-grid-arg.js";
 
-function render(top: number, height: number, selected?: number[], mixed = false) {
+function render(top: number, height: number, selected?: number[], paths?: string[][]) {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (ctx === null) throw new Error("Нет контекста canvas");
@@ -12,15 +13,15 @@ function render(top: number, height: number, selected?: number[], mixed = false)
     const group = vi.fn();
     // В превью нет тела таблицы. Заполняем только свойства кадра для шапки.
     const frame = {
-        mappedColumns: ["other", "audience", "audience", "audience"].map((key, sourceIndex) => ({
-            sourceIndex,
-            width: 140,
-            title: String(sourceIndex),
-            sticky: false,
-            group: sourceIndex === 0 || (mixed && sourceIndex === 2) ? [key, "nested"] : [key],
-        })),
-        // В смешанной группе второй лист занимает следующий уровень.
-        headerGroups: mixed ? { levels: 2, regions: [] } : undefined,
+        mappedColumns: (paths ?? [["other", "nested"], ["audience"], ["audience"], ["audience"]]).map(
+            (group, sourceIndex) => ({
+                sourceIndex,
+                width: 140,
+                title: String(sourceIndex),
+                sticky: false,
+                group,
+            })
+        ),
         headerHeight: 34,
         groupHeaderHeight: [32, 32],
         enableGroups: true,
@@ -32,18 +33,49 @@ function render(top: number, height: number, selected?: number[], mixed = false)
         drawGroupHeaderCallback: group,
         getCellContent: vi.fn(),
     } as unknown as DrawGridArg;
-    drawHeaderPreview(frame, ctx, 1, 3, selected ? selected.length * 140 : 420, top, height, selected);
+    const headerGroups = { levels: 2, regions: getSpannedGroupRegions(frame.mappedColumns, 2, () => true) };
+    const first = selected?.[0] ?? 1;
+    const last = selected?.[selected.length - 1] ?? 3;
+    drawHeaderPreview(
+        { ...frame, headerGroups },
+        ctx,
+        first,
+        last,
+        (selected?.length ?? 3) * 140,
+        top,
+        height,
+        selected
+    );
     expect(frame.getCellContent).not.toHaveBeenCalled();
     return { leaf, group };
 }
 
 describe("Шапка за пределами видимой области", () => {
     it("сохраняет высоту группы с вложенным соседом при выборе только неглубокого листа", () => {
-        const full = render(0, 98, undefined, true);
-        const partial = render(0, 98, [1], true);
+        const paths = [["other"], ["audience"], ["audience", "nested"], ["audience"]];
+        const full = render(0, 98, undefined, paths);
+        const partial = render(0, 98, [1], paths);
         const height = full.group.mock.calls[0][0].rect.height;
         expect(height).toBe(31); // Рендерер оставляет один пиксель под разделитель.
         expect(partial.group.mock.calls[0][0].rect.height).toBe(height);
+    });
+
+    it("не перекрывает вложенную B при сближении разных фрагментов A", () => {
+        const { group } = render(0, 98, [0, 2], [["A"], ["X"], ["A", "B"]]);
+        expect(group.mock.calls.map(([args]) => args)).toMatchObject([
+            { groupName: "A", span: [0, 0], rect: { x: 0, width: 140, height: 64 } },
+            { groupName: "A", span: [2, 2], rect: { x: 141, width: 139, height: 31 } },
+            { groupName: "B", span: [2, 2], rect: { x: 141, y: 32, height: 32 } },
+        ]);
+    });
+
+    it("сохраняет высоту второго фрагмента A после вложенной группы", () => {
+        const { group } = render(0, 98, [0, 2], [["A", "B"], ["X"], ["A"]]);
+        expect(group.mock.calls.map(([args]) => args)).toMatchObject([
+            { groupName: "A", span: [0, 0], rect: { height: 31 } },
+            { groupName: "A", span: [2, 2], rect: { height: 64 } },
+            { groupName: "B", span: [0, 0], rect: { y: 32, height: 32 } },
+        ]);
     });
 
     it("уменьшает ширину родителя до единственного выбранного листа", () => {
